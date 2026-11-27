@@ -1,0 +1,12 @@
+# Planned dependencies for Track A (not installed yet — structure-only scaffold)
+fastapi
+uvicorn[standard]
+python-dotenv
+bcrypt
+PyJWT
+httpx
+pydantic
+pydantic-settings
+python-multipart
+qrcode[pil]
+pytest
