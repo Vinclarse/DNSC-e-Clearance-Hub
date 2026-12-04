@@ -7,6 +7,7 @@ Reads a local .env file when present; real environment variables win.
 from __future__ import annotations
 
 import os
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -63,6 +64,35 @@ class Settings:
     @property
     def hub_hmac_key(self) -> str:
         return os.environ.get("HUB_HMAC_KEY", "")
+
+    @property
+    def hub_secret_key(self) -> str:
+        return os.environ.get("HUB_SECRET_KEY", "")
+
+    @property
+    def token_expire_hours(self) -> int:
+        return int(os.environ.get("HUB_TOKEN_EXPIRE_HOURS", "12"))
+
+    @property
+    def registrar_base_url(self) -> str:
+        return os.environ.get("REGISTRAR_BASE_URL", "http://127.0.0.1:8001").rstrip("/")
+
+    @property
+    def registrar_api_key(self) -> str:
+        return os.environ.get("REGISTRAR_API_KEY", "")
+
+    @property
+    def nager_date_url(self) -> str:
+        return os.environ.get("NAGER_DATE_URL", "https://date.nager.at/api/v3/PublicHolidays")
+
+    @property
+    def deadline_working_days(self) -> int:
+        return int(os.environ.get("DEADLINE_WORKING_DAYS", "10"))
+
+    @property
+    def deadline_from_date(self) -> date:
+        raw = os.environ.get("DEADLINE_FROM_DATE", "").strip()
+        return date.fromisoformat(raw) if raw else date.today()
 
 
 _settings: Settings | None = None

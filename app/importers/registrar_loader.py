@@ -17,16 +17,28 @@ from app.importers.validation import require_int, require_nonempty, require_stud
 
 
 def map_student(raw: dict[str, Any]) -> dict[str, Any]:
+    year_level = require_int(str(raw.get("year_level", "")), "year_level")
+    if year_level < 1:
+        raise ValueError("year_level must be at least 1")
+
+    program_code = require_nonempty(raw.get("program_code"), "program_code")
+    if program_code not in {"AGRI", "CRIM", "EDMATH", "IS", "IT"}:
+        raise ValueError(f"unknown Registrar program_code: {program_code!r}")
+
+    status = require_nonempty(raw.get("status"), "status").upper()
+    if status not in {"ENROLLED", "LOA"}:
+        raise ValueError(f"unknown Registrar status: {status!r}")
+
     return {
         "student_id": require_student_id(str(raw.get("student_id", ""))),
         "last_name": require_nonempty(raw.get("last_name"), "last_name"),
         "first_name": require_nonempty(raw.get("first_name"), "first_name"),
         "middle_initial": (raw.get("middle_initial") or "").strip() or None,
-        "program_code": require_nonempty(raw.get("program_code"), "program_code"),
+        "program_code": program_code,
         "program_name": require_nonempty(raw.get("program_name"), "program_name"),
-        "year_level": require_int(str(raw.get("year_level", "")), "year_level"),
+        "year_level": year_level,
         "email": require_nonempty(raw.get("email"), "email").lower(),
-        "status": require_nonempty(raw.get("status"), "status").upper(),
+        "status": status,
     }
 
 
