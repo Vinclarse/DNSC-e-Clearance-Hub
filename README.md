@@ -1,6 +1,6 @@
 # DNSC e-Clearance Hub (Track A)
 
-**Status:** Data Integration Engineer part implemented (R1, R2, R9, R10 + R14 importer gate). Hub API, security workflows, and client UI are the other roles' next parts.
+**Status:** Data import workflows (R1, R2, R9, R10 + R14 importer gate) and the initial Hub API are implemented. The front-end client is built separately by the Front-End/QA role.
 
 Group project for IT312. Planned stack: **Python + FastAPI + SQLite** and a **plain HTML/CSS/JS** client (no Vite/React). The data-integration importer itself uses only the Python standard library.
 
@@ -9,10 +9,10 @@ Group project for IT312. Planned stack: **Python + FastAPI + SQLite** and a **pl
 | Path | Purpose |
 |------|---------|
 | `app/` | Future Hub backend package |
-| `app/api/` | Future Hub REST routes |
-| `app/clients/` | Future Registrar + Nager.Date clients |
-| `app/importers/` | Future Library XML + Accounting CSV adapters |
-| `app/security/` | Future auth, HMAC, slips, masking |
+| `app/api/` | Reserved for route modules; current FastAPI entry point is `app/main.py` |
+| `app/clients/` | Registrar + Nager.Date clients |
+| `app/importers/` | Library XML + Accounting CSV adapters |
+| `app/security/` | Authentication, role checks, HMAC, slips, masking |
 | `app/services/` | Future clearance computation |
 | `client/` | Future plain web/PWA UI (no Vite) |
 | `scripts/` | Future import / seed / schedule helpers |
@@ -55,10 +55,11 @@ Expected starter results: Library 25 accepted / 4 rejected, Accounting 40 accept
 
 > Re-importing the same signed file into the same database is rejected as a replay (nonce already used). Restore with a fresh `data/clearance.db` for repeated demos.
 
-## Next steps (other roles)
+## Run the Hub API locally
 
-1. Create a Python 3.12 venv and install from `requirements.txt`
-2. Copy `.env.example` → `.env` and set team keys
-3. API Developer: Hub REST API + Registrar/holidays clients
-4. Security Engineer: auth/roles, slips, audit workflows
-5. Front-End/QA: plain HTML/CSS/JS client per `docs/FRONTEND_PLAN.md`
+Windows PowerShell setup, `.env` configuration, first admin creation, Registrar mock, and Swagger instructions are in [docs/API_SETUP.md](docs/API_SETUP.md). The endpoint contract is in [docs/API_SPEC.md](docs/API_SPEC.md).
+
+## Remaining work
+
+- Complete slip, audit, and other security workflows assigned to the Security Engineer.
+- Build the plain HTML/CSS/JS client and QA evidence per `docs/FRONTEND_PLAN.md`.
