@@ -8,8 +8,13 @@ Base path: `/api/v1`. The API serves local JSON over HTTP during development. St
 |---|---|---|---|---|---|
 | GET | `/health` | Liveness check | None | `200 {"status":"ok"}` | — |
 | POST | `/auth/login` | Verify credentials and issue a bearer token | `{"username":"alex","password":"..."}` | `200 LoginResponse` | `401` invalid credentials; `503` signing key not configured |
-| POST | `/admin/students` | Create a student login linked to the Registrar roster | Admin bearer token; `{"username":"alex","password":"long-passphrase","firstname":"Alex","lastname":"Santos","student_id":"2026-12345"}` | `201 StudentAccount` | `401` missing/invalid token; `403` non-admin; `404` unknown student ID; `409` duplicate username; `422` invalid fields |
+| GET | `/auth/me` | Return the authenticated user's profile and role | Bearer token for any role | `200 {"id":1,"username":"alex","role":"student","firstname":"Alex","lastname":"Santos","student_id":"2026-12345","office":null}` | `401` missing/invalid token |
+| POST | `/admin/students` | Create a student login linked to the Registrar roster | Admin bearer token; student identity, contact, program/year, and status fields must match the synced Registrar row | `201 StudentAccount` | `401` missing/invalid token; `403` non-admin; `404` unknown student ID; `409` duplicate username; `422` mismatched/invalid fields |
 | POST | `/admin/officers` | Create an office staff login | Admin bearer token; `{"username":"lib.staff","password":"long-passphrase","firstname":"Library","lastname":"Staff","office":"library"}` | `201 Officer` (`role` is set to `staff`) | `401` missing/invalid token; `403` non-admin; `409` duplicate username; `422` invalid fields |
+| PATCH | `/admin/students/{student_id}` | Update a student login | Admin bearer token; optional `username` and/or `password` | `200 StudentAccount` | `401` missing/invalid token; `403` non-admin; `404` account absent; `409` duplicate username; `422` empty/invalid patch |
+| PATCH | `/admin/officers/{officer_id}` | Update an officer login | Admin bearer token; optional `username`, `password`, `firstname`, `lastname`, and/or `office` | `200 Officer` | `401` missing/invalid token; `403` non-admin; `404` account absent; `409` duplicate username; `422` empty/invalid patch |
+| DELETE | `/admin/students/{student_id}` | Delete the student's login account | Admin bearer token; Registrar student ID | `204` no content | `401` missing/invalid token; `403` non-admin; `404` account absent; `422` malformed ID |
+| DELETE | `/admin/officers/{officer_id}` | Delete one officer login account | Admin bearer token; Hub user ID from officer list | `204` no content | `401` missing/invalid token; `403` non-admin; `404` account absent |
 | GET | `/students?limit=50&offset=0` | List synced Registrar students | Staff/admin bearer token; `limit` 1–100, `offset` 0+ | `200 {"total":40,"limit":50,"offset":0,"data":[...]}` | `401` missing/invalid token; `403` student role; `422` invalid pagination |
 | GET | `/officers?limit=50&offset=0` | List staff officer accounts | Admin bearer token; `limit` 1–100, `offset` 0+ | `200 {"total":2,"limit":50,"offset":0,"data":[...]}` | `401` missing/invalid token; `403` non-admin; `422` invalid pagination |
 | GET | `/officers/{officer_id}` | Fetch one staff officer account | Admin bearer token; Hub user ID | `200 Officer` | `401` missing/invalid token; `403` non-admin; `404` officer absent |
@@ -22,6 +27,21 @@ Base path: `/api/v1`. The API serves local JSON over HTTP during development. St
 | GET | `/deadline` | Calculate deadline from configured start and working-day count | Bearer token for any role | `200 Deadline` | `401` missing/invalid token; `502` holiday service failure; `422` invalid configuration |
 | POST | `/admin/sync-registrar` | Fetch and upsert Registrar masterlist | Admin bearer token | `200 {"status":"synced","students_synced":40}` | `401` missing/invalid token; `403` wrong role; `502` Registrar unavailable, HTTP error, invalid JSON, or invalid records |
 
+## Role-based access
+
+Every protected route requires `Authorization: Bearer <access_token>`. The API verifies the token, reloads the user's current role from SQLite, and then checks route permissions. `/auth/me` lets the client read the current user's role for displaying the correct interface; backend route checks remain authoritative.
+
+| Capability | Student | Staff | Admin |
+|---|:---:|:---:|:---:|
+| Read own profile and role (`GET /auth/me`) | Yes | Yes | Yes |
+| Read own clearance (`GET /students/me/clearance`) | Yes | — | — |
+| List and look up students | — | Yes | Yes |
+| Sign off or hold for assigned office | — | Assigned office only | Any office |
+| Update Student Affairs checks | — | Student Affairs office only | Yes |
+| Read clearance reports | — | Yes | Yes |
+| Read deadline | Yes | Yes | Yes |
+| Create/delete student and officer accounts, sync Registrar, list officers | — | — | Yes |
+
 `LoginResponse` example:
 
 ```json
@@ -33,11 +53,25 @@ Base path: `/api/v1`. The API serves local JSON over HTTP during development. St
 }
 ```
 
-Student account creation requires a Registrar ID and has no office field. Officer account creation requires an office and has no student ID or caller-supplied role:
+Student account creation requires a Registrar ID and has no office field. The submitted name, middle initial, email, program, year, and enrollment status are checked against that synced Registrar record; the Registrar remains the source of truth. Officer account creation requires an office and has no student ID or caller-supplied role:
 
 ```json
-{"username":"alex","password":"long-passphrase","firstname":"Alex","lastname":"Santos","student_id":"2026-12345"}
+{
+  "username": "rhea.morales",
+  "password": "replace-with-a-strong-passphrase",
+  "firstname": "Rhea",
+  "lastname": "Morales",
+  "student_id": "2023-59928",
+  "middle_initial": "B",
+  "email": "rhea.morales@dnsc.edu.ph",
+  "program_code": "AGRI",
+  "program_name": "Bachelor of Science in Agriculture",
+  "year_level": 4,
+  "enrollment_status": "ENROLLED"
+}
 ```
+
+The response includes the linked student profile. These Registrar fields are already stored in `students`; they are not duplicated into `users`. Student PATCH can change only the login username and password. Student names and academic fields remain Registrar-owned. Officer PATCH can change username, password, name, and office. Deleting an account removes only the login from `users`; it does not delete the Registrar record or office clearance data. Student accounts are limited to one per student ID.
 
 Officer body example: `{"username":"lib.staff","password":"long-passphrase","firstname":"Library","lastname":"Staff","office":"library"}`. The API assigns `role: "staff"` automatically.
 

@@ -60,7 +60,7 @@ def require_roles(*roles: str) -> Callable:
         with get_db() as conn:
             user = fetchone(
                 conn,
-                "SELECT id, role, student_id, office, firstname, lastname FROM users WHERE id = ?",
+                "SELECT id, username, role, student_id, office, firstname, lastname FROM users WHERE id = ?",
                 (user_id,),
             )
         if user is None:

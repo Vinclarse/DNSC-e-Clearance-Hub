@@ -58,10 +58,35 @@ class AccountCreateBase(BaseModel):
 
 class StudentAccountCreate(AccountCreateBase):
     student_id: str
+    middle_initial: str | None = Field(default=None, max_length=5)
+    email: str = Field(min_length=3, max_length=254)
+    program_code: str = Field(min_length=1, max_length=20)
+    program_name: str = Field(min_length=1, max_length=150)
+    year_level: int = Field(ge=1, le=8)
+    enrollment_status: Literal["ENROLLED", "LOA"]
 
 
 class OfficerCreate(AccountCreateBase):
     office: Office
+
+
+class StudentAccountPatch(BaseModel):
+    username: str | None = Field(default=None, min_length=3, max_length=50)
+    password: str | None = Field(default=None, min_length=10, max_length=72)
+
+    class Config:
+        extra = "forbid"
+
+
+class OfficerAccountPatch(BaseModel):
+    username: str | None = Field(default=None, min_length=3, max_length=50)
+    password: str | None = Field(default=None, min_length=10, max_length=72)
+    firstname: str | None = Field(default=None, min_length=1, max_length=60)
+    lastname: str | None = Field(default=None, min_length=1, max_length=60)
+    office: Office | None = None
+
+    class Config:
+        extra = "forbid"
 
 
 class StudentAffairsUpdate(BaseModel):
@@ -154,8 +179,23 @@ def login(payload: LoginRequest) -> dict:
     }
 
 
+@app.get("/api/v1/auth/me", tags=["auth"])
+def current_account(current_user: dict = Depends(require_roles("student", "staff", "admin"))) -> dict:
+    """Return the authenticated account's role and profile for client-side navigation."""
+    return {
+        "id": current_user["id"],
+        "username": current_user["username"],
+        "role": current_user["role"],
+        "firstname": current_user["firstname"],
+        "lastname": current_user["lastname"],
+        "student_id": current_user["student_id"],
+        "office": current_user["office"],
+    }
+
+
 def _create_account(username: str, password: str, firstname: str, lastname: str,
-                    role: Literal["student", "staff"], student_id: str | None, office: str | None) -> dict:
+                    role: Literal["student", "staff"], student_id: str | None, office: str | None,
+                    student_payload: StudentAccountCreate | None = None) -> dict:
     username = username.strip()
     firstname = firstname.strip()
     lastname = lastname.strip()
@@ -172,8 +212,37 @@ def _create_account(username: str, password: str, firstname: str, lastname: str,
     with get_db() as conn:
         if fetchone(conn, "SELECT id FROM users WHERE username = ?", (username,)):
             raise HTTPException(status_code=409, detail="Username already exists")
-        if student_id and fetchone(conn, "SELECT student_id FROM students WHERE student_id = ?", (student_id,)) is None:
-            raise HTTPException(status_code=404, detail="Student ID is not in the Registrar masterlist")
+        student_record = None
+        if student_id:
+            student_record = fetchone(
+                conn,
+                """SELECT student_id, first_name, last_name, middle_initial, email,
+                          program_code, program_name, year_level, status
+                   FROM students WHERE student_id = ?""",
+                (student_id,),
+            )
+            if student_record is None:
+                raise HTTPException(status_code=404, detail="Student ID is not in the Registrar masterlist")
+            if fetchone(conn, "SELECT id FROM users WHERE role = 'student' AND student_id = ?", (student_id,)):
+                raise HTTPException(status_code=409, detail="A student account already exists for this student ID")
+            if student_payload is None:
+                raise HTTPException(status_code=422, detail="Student details are required")
+            expected_middle = (student_payload.middle_initial or "").strip().casefold()
+            actual_middle = (student_record["middle_initial"] or "").strip().casefold()
+            matches = (
+                student_payload.firstname.strip().casefold() == student_record["first_name"].strip().casefold()
+                and student_payload.lastname.strip().casefold() == student_record["last_name"].strip().casefold()
+                and expected_middle == actual_middle
+                and student_payload.email.strip().casefold() == student_record["email"].strip().casefold()
+                and student_payload.program_code.strip().casefold() == student_record["program_code"].strip().casefold()
+                and student_payload.program_name.strip().casefold() == student_record["program_name"].strip().casefold()
+                and student_payload.year_level == student_record["year_level"]
+                and student_payload.enrollment_status == student_record["status"]
+            )
+            if not matches:
+                raise HTTPException(status_code=422, detail="Student details do not match the Registrar masterlist; refresh the student information")
+            firstname = student_record["first_name"]
+            lastname = student_record["last_name"]
         try:
             cursor = conn.execute(
                 """INSERT INTO users (username, password_hash, role, firstname, lastname, student_id, office)
@@ -182,7 +251,7 @@ def _create_account(username: str, password: str, firstname: str, lastname: str,
             )
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code=409, detail="Username already exists or account data is invalid") from exc
-    return {
+    result = {
         "id": cursor.lastrowid,
         "username": username,
         "role": role,
@@ -191,22 +260,139 @@ def _create_account(username: str, password: str, firstname: str, lastname: str,
         "student_id": student_id,
         "office": office,
     }
+    if student_record is not None:
+        result["student"] = {
+            "student_id": student_record["student_id"],
+            "firstname": student_record["first_name"],
+            "lastname": student_record["last_name"],
+            "middle_initial": student_record["middle_initial"],
+            "email": student_record["email"],
+            "program_code": student_record["program_code"],
+            "program_name": student_record["program_name"],
+            "year_level": student_record["year_level"],
+            "enrollment_status": student_record["status"],
+        }
+    return result
 
 
-@app.post("/api/v1/admin/students", status_code=201, tags=["admin", "students"])
+@app.post("/api/v1/admin/students", status_code=201, tags=["admin"])
 def create_student_account(payload: StudentAccountCreate, current_user: dict = Depends(require_roles("admin"))) -> dict:
     return _create_account(
         payload.username, payload.password, payload.firstname, payload.lastname,
-        "student", payload.student_id, None,
+        "student", payload.student_id, None, payload,
     )
 
 
-@app.post("/api/v1/admin/officers", status_code=201, tags=["admin", "officers"])
+@app.post("/api/v1/admin/officers", status_code=201, tags=["admin"])
 def create_officer_account(payload: OfficerCreate, current_user: dict = Depends(require_roles("admin"))) -> dict:
     return _create_account(
         payload.username, payload.password, payload.firstname, payload.lastname,
         "staff", None, payload.office,
     )
+
+
+@app.delete("/api/v1/admin/students/{student_id}", status_code=204, tags=["admin"])
+def delete_student_account(student_id: str, current_user: dict = Depends(require_roles("admin"))) -> Response:
+    """Delete the student's login account, leaving the Registrar record and clearance data intact."""
+    _require_student(student_id)
+    with get_db() as conn:
+        result = conn.execute("DELETE FROM users WHERE role = 'student' AND student_id = ?", (student_id,))
+        if result.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Student account not found")
+    return Response(status_code=204)
+
+
+@app.delete("/api/v1/admin/officers/{officer_id}", status_code=204, tags=["admin"])
+def delete_officer_account(officer_id: int, current_user: dict = Depends(require_roles("admin"))) -> Response:
+    """Delete one staff login account, leaving office clearance data intact."""
+    with get_db() as conn:
+        result = conn.execute("DELETE FROM users WHERE id = ? AND role = 'staff'", (officer_id,))
+        if result.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Officer account not found")
+    return Response(status_code=204)
+
+
+def _validate_patch_values(values: dict) -> dict:
+    if not values:
+        raise HTTPException(status_code=422, detail="Provide at least one field to update")
+    if any(value is None for value in values.values()):
+        raise HTTPException(status_code=422, detail="Patch fields cannot be null; omit fields you do not want to change")
+    if "username" in values:
+        values["username"] = values["username"].strip()
+        if not USERNAME_PATTERN.fullmatch(values["username"]):
+            raise HTTPException(status_code=422, detail="Username may contain letters, numbers, dot, underscore, and hyphen")
+    for field in ("firstname", "lastname"):
+        if field in values:
+            values[field] = values[field].strip()
+            if not values[field]:
+                raise HTTPException(status_code=422, detail=f"{field} cannot be empty")
+    if "password" in values:
+        if len(values["password"].encode("utf-8")) > 72:
+            raise HTTPException(status_code=422, detail="Password cannot exceed 72 UTF-8 bytes")
+        values["password_hash"] = bcrypt.hashpw(values.pop("password").encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("ascii")
+    return values
+
+
+def _patch_account(user_id: int, role: Literal["student", "staff"], patch: dict) -> dict:
+    values = _validate_patch_values(patch)
+    allowed_columns = {
+        "student": {"username", "password_hash"},
+        "staff": {"username", "password_hash", "firstname", "lastname", "office"},
+    }[role]
+    if not set(values).issubset(allowed_columns):
+        raise HTTPException(status_code=422, detail="One or more fields cannot be changed for this account type")
+    with get_db() as conn:
+        account = fetchone(
+            conn,
+            "SELECT id, username, role, firstname, lastname, student_id, office FROM users WHERE id = ? AND role = ?",
+            (user_id, role),
+        )
+        if account is None:
+            raise HTTPException(status_code=404, detail="Account not found")
+        if "username" in values and fetchone(
+            conn, "SELECT id FROM users WHERE username = ? AND id <> ?", (values["username"], user_id)
+        ):
+            raise HTTPException(status_code=409, detail="Username already exists")
+
+        columns = tuple(values)
+        # Column names come only from the static per-role allow-list above; values remain bound parameters.
+        assignments = ", ".join(f"{column} = ?" for column in columns)
+        params = tuple(values[column] for column in columns) + (user_id, role)
+        conn.execute(f"UPDATE users SET {assignments} WHERE id = ? AND role = ?", params)
+        updated = fetchone(
+            conn,
+            "SELECT id, username, role, firstname, lastname, student_id, office FROM users WHERE id = ?",
+            (user_id,),
+        )
+    return dict(updated)
+
+
+@app.patch("/api/v1/admin/students/{student_id}", tags=["admin"])
+def patch_student_account(
+    student_id: str,
+    payload: StudentAccountPatch,
+    current_user: dict = Depends(require_roles("admin")),
+) -> dict:
+    """Patch student login fields only; official identity fields remain Registrar-owned."""
+    _require_student(student_id)
+    with get_db() as conn:
+        account = fetchone(
+            conn,
+            "SELECT id FROM users WHERE role = 'student' AND student_id = ?",
+            (student_id,),
+        )
+    if account is None:
+        raise HTTPException(status_code=404, detail="Student account not found")
+    return _patch_account(account["id"], "student", payload.dict(exclude_unset=True))
+
+
+@app.patch("/api/v1/admin/officers/{officer_id}", tags=["admin"])
+def patch_officer_account(
+    officer_id: int,
+    payload: OfficerAccountPatch,
+    current_user: dict = Depends(require_roles("admin")),
+) -> dict:
+    return _patch_account(officer_id, "staff", payload.dict(exclude_unset=True))
 
 
 @app.get("/api/v1/students/me/clearance", tags=["students"])
@@ -236,7 +422,7 @@ def list_students(
     return {"total": total, "limit": limit, "offset": offset, "data": [dict(row) for row in rows]}
 
 
-@app.get("/api/v1/officers", tags=["officers"])
+@app.get("/api/v1/officers", tags=["admin"])
 def list_officers(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
@@ -254,7 +440,7 @@ def list_officers(
     return {"total": total, "limit": limit, "offset": offset, "data": [dict(row) for row in rows]}
 
 
-@app.get("/api/v1/officers/{officer_id}", tags=["officers"])
+@app.get("/api/v1/officers/{officer_id}", tags=["admin"])
 def get_officer(officer_id: int, current_user: dict = Depends(require_roles("admin"))) -> dict:
     """Fetch one staff account by its Hub user ID."""
     with get_db() as conn:
