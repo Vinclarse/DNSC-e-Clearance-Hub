@@ -335,7 +335,7 @@ Screenshot these later for **Appendix H — User guide**.
 
 Frontend cannot finish alone. Agree these contracts early (Week 15 API spec):
 
-- Login response shape: `{ access_token, user: { role, office, student_id, display_name } }`
+- Login response shape: `{ access_token, user: { role, office, student_id, firstname, lastname } }`
 - Clearance response shape: `{ student_id, name, overall, offices: { library, accounting, student_affairs, registrar } }`
 - Slip issue shape: `{ code, expires_at, ... }`
 - Error shape: `{ detail: "..." }` (FastAPI-style is fine)

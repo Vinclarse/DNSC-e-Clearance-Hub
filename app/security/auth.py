@@ -1,0 +1,73 @@
+"""Password verification, JWT creation, and role dependencies (R12)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Callable
+
+import bcrypt
+import jwt
+from fastapi import Depends, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+from app.config import get_settings
+from app.database import fetchone, get_db
+
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def verify_password(password: str, password_hash: str) -> bool:
+    try:
+        return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("ascii"))
+    except (ValueError, UnicodeEncodeError):
+        return False
+
+
+def create_access_token(user: dict) -> tuple[str, int]:
+    settings = get_settings()
+    secret = settings.hub_secret_key
+    if not secret or secret == "change-me-to-a-long-random-string" or len(secret) < 32:
+        raise HTTPException(status_code=503, detail="Set a unique HUB_SECRET_KEY of at least 32 characters in .env")
+    hours = settings.token_expire_hours
+    if not 1 <= hours <= 168:
+        raise HTTPException(status_code=503, detail="HUB_TOKEN_EXPIRE_HOURS must be between 1 and 168")
+    now = datetime.now(timezone.utc)
+    claims = {
+        "sub": str(user["id"]),
+        "role": user["role"],
+        "student_id": user["student_id"],
+        "office": user["office"],
+        "firstname": user["firstname"],
+        "lastname": user["lastname"],
+        "iat": now,
+        "exp": now + timedelta(hours=hours),
+    }
+    return jwt.encode(claims, secret, algorithm="HS256"), hours * 3600
+
+
+def require_roles(*roles: str) -> Callable:
+    def dependency(credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme)) -> dict:
+        if credentials is None or credentials.scheme.lower() != "bearer":
+            raise HTTPException(status_code=401, detail="Bearer token required", headers={"WWW-Authenticate": "Bearer"})
+        secret = get_settings().hub_secret_key
+        if not secret or secret == "change-me-to-a-long-random-string" or len(secret) < 32:
+            raise HTTPException(status_code=503, detail="Hub token signing key is not configured")
+        try:
+            claims = jwt.decode(credentials.credentials, secret, algorithms=["HS256"])
+            user_id = int(claims["sub"])
+        except (jwt.InvalidTokenError, KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(status_code=401, detail="Invalid or expired token", headers={"WWW-Authenticate": "Bearer"}) from exc
+        with get_db() as conn:
+            user = fetchone(
+                conn,
+                "SELECT id, role, student_id, office, firstname, lastname FROM users WHERE id = ?",
+                (user_id,),
+            )
+        if user is None:
+            raise HTTPException(status_code=401, detail="Account no longer exists", headers={"WWW-Authenticate": "Bearer"})
+        current = dict(user)
+        if current["role"] not in roles:
+            raise HTTPException(status_code=403, detail="Your role cannot access this endpoint")
+        return current
+
+    return dependency

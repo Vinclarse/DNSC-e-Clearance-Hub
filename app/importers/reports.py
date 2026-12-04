@@ -24,12 +24,16 @@ def build_report_rows(conn: sqlite3.Connection, mask_ids: bool = True) -> list[d
         """
         SELECT s.student_id, s.last_name, s.first_name, s.middle_initial,
                s.program_code, s.year_level, s.status AS registrar_status,
-               l.status AS library_status, a.status AS accounting_status,
-               sa.status AS sa_status
+               COALESCE(lo.status, l.status) AS library_status,
+               COALESCE(ao.status, a.status) AS accounting_status,
+               COALESCE(sao.status, sa.status) AS sa_status
         FROM students s
         LEFT JOIN library_status l ON l.student_id = s.student_id
         LEFT JOIN accounting_status a ON a.student_id = s.student_id
         LEFT JOIN student_affairs_status sa ON sa.student_id = s.student_id
+        LEFT JOIN office_status_overrides lo ON lo.student_id = s.student_id AND lo.office = 'library'
+        LEFT JOIN office_status_overrides ao ON ao.student_id = s.student_id AND ao.office = 'accounting'
+        LEFT JOIN office_status_overrides sao ON sao.student_id = s.student_id AND sao.office = 'student_affairs'
         ORDER BY s.student_id
         """,
     )
@@ -39,7 +43,7 @@ def build_report_rows(conn: sqlite3.Connection, mask_ids: bool = True) -> list[d
             "library": r["library_status"] or "HOLD",
             "accounting": r["accounting_status"] or "HOLD",
             "student_affairs": r["sa_status"] or "HOLD",
-            "registrar": "HOLD" if r["registrar_status"] == "LOA" else "CLEARED",
+            "registrar": "CLEARED" if r["registrar_status"] == "ENROLLED" else "HOLD",
         }
         name = f"{r['last_name']}, {r['first_name']} {r['middle_initial'] or ''}".strip()
         report.append({

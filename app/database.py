@@ -61,6 +61,27 @@ CREATE TABLE IF NOT EXISTS student_affairs_status (
     updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS office_status_overrides (
+    student_id TEXT NOT NULL REFERENCES students(student_id),
+    office TEXT NOT NULL CHECK(office IN ('library','accounting','student_affairs')),
+    status TEXT NOT NULL CHECK(status IN ('CLEARED','HOLD')),
+    reason TEXT,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (student_id, office)
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    username      TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role          TEXT NOT NULL CHECK(role IN ('student','staff','admin')),
+    firstname     TEXT NOT NULL,
+    lastname      TEXT NOT NULL,
+    student_id    TEXT REFERENCES students(student_id),
+    office        TEXT,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS import_rejects (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     source     TEXT NOT NULL,
@@ -101,9 +122,47 @@ def init_db(db_path: Path | None = None) -> None:
     conn = connect(db_path)
     try:
         conn.executescript(SCHEMA)
+        _migrate_legacy_user_names(conn)
         conn.commit()
     finally:
         conn.close()
+
+
+def _migrate_legacy_user_names(conn: sqlite3.Connection) -> None:
+    """Convert the earlier display_name user column to firstname/lastname."""
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
+    if "display_name" not in columns:
+        return
+
+    rows = conn.execute(
+        "SELECT id, username, password_hash, role, display_name, student_id, office, created_at FROM users"
+    ).fetchall()
+    conn.execute(
+        """CREATE TABLE users_new (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               username TEXT NOT NULL UNIQUE,
+               password_hash TEXT NOT NULL,
+               role TEXT NOT NULL CHECK(role IN ('student','staff','admin')),
+               firstname TEXT NOT NULL,
+               lastname TEXT NOT NULL,
+               student_id TEXT REFERENCES students(student_id),
+               office TEXT,
+               created_at TEXT NOT NULL DEFAULT (datetime('now'))
+           )"""
+    )
+    for row in rows:
+        parts = (row["display_name"] or "").strip().split(maxsplit=1)
+        firstname = parts[0] if parts else ""
+        lastname = parts[1] if len(parts) > 1 else ""
+        conn.execute(
+            """INSERT INTO users_new
+                   (id, username, password_hash, role, firstname, lastname, student_id, office, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (row["id"], row["username"], row["password_hash"], row["role"], firstname,
+             lastname, row["student_id"], row["office"], row["created_at"]),
+        )
+    conn.execute("DROP TABLE users")
+    conn.execute("ALTER TABLE users_new RENAME TO users")
 
 
 @contextmanager

@@ -47,7 +47,7 @@ Loaded from `registrar_students.json` locally now; API Developer will later feed
 | `program_name` | `program_name` | Trim | Missing/empty |
 | `year_level` | `year_level` | Integer | Non-integer or < 1 |
 | `email` | `email` | Trim, lower-case | Missing/empty |
-| `status` | `status` | Trim, upper-case (`ENROLLED`, `LOA`) | Missing/empty |
+| `status` | `status` | Trim, upper-case (`ENROLLED`, `LOA`) | Missing/empty or value outside the allowed set |
 
 **LOA policy:** A student with `status = LOA` receives Registrar-office HOLD (“Student on Leave of Absence”) until re-enrollment. This must also be stated in the solution design document.
 
