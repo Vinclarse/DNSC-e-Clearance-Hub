@@ -106,6 +106,29 @@ CREATE TABLE IF NOT EXISTS used_nonces (
     file_name TEXT NOT NULL,
     used_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS clearance_slips (
+    token_hash  TEXT PRIMARY KEY,
+    student_id  TEXT NOT NULL REFERENCES students(student_id),
+    issued_by   INTEGER NOT NULL,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    expires_at  TEXT NOT NULL,
+    revoked_at  TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_clearance_slips_student
+    ON clearance_slips(student_id, expires_at);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_user_id  INTEGER NOT NULL,
+    actor_username TEXT NOT NULL,
+    action         TEXT NOT NULL,
+    target_type    TEXT NOT NULL,
+    target_id      TEXT,
+    details        TEXT,
+    created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 
