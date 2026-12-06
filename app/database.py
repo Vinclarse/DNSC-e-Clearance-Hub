@@ -129,6 +129,19 @@ CREATE TABLE IF NOT EXISTS audit_events (
     details        TEXT,
     created_at     TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    expires_at TEXT NOT NULL,
+    last_seen  TEXT NOT NULL DEFAULT (datetime('now')),
+    revoked_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user
+    ON user_sessions(user_id, revoked_at, expires_at);
 """
 
 

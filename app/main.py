@@ -193,10 +193,20 @@ def login(payload: LoginRequest) -> dict:
         raise HTTPException(status_code=401, detail="Invalid username or password")
     user_data = dict(user)
     token, expires_in = create_access_token(user_data)
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    with get_db() as conn:
+        session_id = execute(
+            conn,
+            """INSERT INTO user_sessions (user_id, token_hash, expires_at)
+               VALUES (?, ?, datetime('now', ?))""",
+            (user_data["id"], token_hash, f"+{expires_in} seconds"),
+        ).lastrowid
+        _write_audit(conn, user_data, "session.created", "session", session_id)
     return {
         "access_token": token,
         "token_type": "bearer",
         "expires_in": expires_in,
+        "session_id": session_id,
         "user": {
             "role": user_data["role"],
             "office": user_data["office"],
@@ -219,6 +229,57 @@ def current_account(current_user: dict = Depends(require_roles("student", "staff
         "student_id": current_user["student_id"],
         "office": current_user["office"],
     }
+
+
+@app.post("/api/v1/auth/logout", tags=["auth"])
+def logout(current_user: dict = Depends(require_roles("student", "staff", "admin"))) -> dict:
+    """Revoke the bearer token's server-side session."""
+    with get_db() as conn:
+        result = execute(
+            conn,
+            """UPDATE user_sessions SET revoked_at = datetime('now')
+               WHERE id = ? AND user_id = ? AND revoked_at IS NULL""",
+            (current_user["_session_id"], current_user["id"]),
+        )
+        if result.rowcount:
+            _write_audit(conn, current_user, "session.revoked", "session", current_user["_session_id"], {"reason": "logout"})
+    return {"status": "logged_out"}
+
+
+@app.get("/api/v1/auth/sessions", tags=["auth"])
+def list_sessions(current_user: dict = Depends(require_roles("student", "staff", "admin"))) -> dict:
+    """List the authenticated user's active sessions without returning token material."""
+    with get_db() as conn:
+        rows = conn.execute(
+            """SELECT id, created_at, last_seen, expires_at
+               FROM user_sessions
+               WHERE user_id = ? AND revoked_at IS NULL AND expires_at > datetime('now')
+               ORDER BY last_seen DESC, id DESC""",
+            (current_user["id"],),
+        ).fetchall()
+    return {
+        "data": [
+            {**dict(row), "current": row["id"] == current_user["_session_id"]}
+            for row in rows
+        ]
+    }
+
+
+@app.delete("/api/v1/auth/sessions/{session_id}", tags=["auth"])
+def revoke_session(session_id: int, current_user: dict = Depends(require_roles("student", "staff", "admin"))) -> dict:
+    """Revoke one of the authenticated user's sessions."""
+    with get_db() as conn:
+        result = execute(
+            conn,
+            """UPDATE user_sessions SET revoked_at = datetime('now')
+               WHERE id = ? AND user_id = ? AND revoked_at IS NULL AND expires_at > datetime('now')""",
+            (session_id, current_user["id"]),
+        )
+        if result.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Active session not found")
+        _write_audit(conn, current_user, "session.revoked", "session", session_id,
+                     {"reason": "user_revoked"})
+    return {"status": "session_revoked", "session_id": session_id}
 
 
 @app.get("/api/v1/profile", tags=["profile"])
@@ -265,6 +326,12 @@ def change_password(payload: PasswordChangeRequest,
             raise HTTPException(status_code=422, detail="New password must differ from the current password")
         new_hash = bcrypt.hashpw(payload.new_password.encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("ascii")
         execute(conn, "UPDATE users SET password_hash = ? WHERE id = ?", (new_hash, current_user["id"]))
+        execute(
+            conn,
+            """UPDATE user_sessions SET revoked_at = datetime('now')
+               WHERE user_id = ? AND id <> ? AND revoked_at IS NULL""",
+            (current_user["id"], current_user["_session_id"]),
+        )
         _write_audit(conn, current_user, "account.password_changed", "user", current_user["id"])
     return {"status": "password_changed"}
 
