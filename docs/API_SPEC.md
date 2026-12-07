@@ -1,6 +1,6 @@
 # Hub REST API Specification (R5-R7)
 
-Base path: `/api/v1`. The API serves local JSON over HTTP during development. Start the Hub on `127.0.0.1:8000`. Login uses bcrypt password hashes and expiring JWT bearer tokens; role and office checks protect the routes.
+Base path: `/api/v1`. The API serves local JSON over HTTP during development. Start the Hub on `127.0.0.1:8000`. Login uses bcrypt password hashes and expiring JWT bearer tokens backed by server-side SQLite sessions; role and office checks protect the routes.
 
 ## Hub endpoints
 
@@ -9,6 +9,11 @@ Base path: `/api/v1`. The API serves local JSON over HTTP during development. St
 | GET | `/health` | Liveness check | None | `200 {"status":"ok"}` | — |
 | POST | `/auth/login` | Verify credentials and issue a bearer token | `{"username":"alex","password":"..."}` | `200 LoginResponse` | `401` invalid credentials; `503` signing key not configured |
 | GET | `/auth/me` | Return the authenticated user's profile and role | Bearer token for any role | `200 {"id":1,"username":"alex","role":"student","firstname":"Alex","lastname":"Santos","student_id":"2026-12345","office":null}` | `401` missing/invalid token |
+| POST | `/auth/logout` | Revoke the current session | Bearer token for any role | `200 {"status":"logged_out"}` | `401` missing/invalid, expired, or revoked session |
+| GET | `/auth/sessions` | List the current user's active sessions (no tokens returned) | Bearer token for any role | `200 {"data":[{"id":1,"created_at":"...","last_seen":"...","expires_at":"...","current":true}]}` | `401` missing/invalid, expired, or revoked session |
+| DELETE | `/auth/sessions/{session_id}` | Revoke one of the current user's sessions | Bearer token for any role; session ID | `200 {"status":"session_revoked","session_id":2}` | `401` missing/invalid, expired, or revoked session; `404` active session not owned by user or absent |
+| GET | `/profile` | Read the authenticated account's profile, including linked Registrar student details when applicable | Bearer token for any role | `200 Profile` | `401` missing/invalid token; `404` account absent |
+| PATCH | `/profile/password` | Change the authenticated account's password and revoke its other active sessions | Bearer token; `{"current_password":"old-passphrase","new_password":"new-passphrase"}` (10–72 characters; at most 72 UTF-8 bytes) | `200 {"status":"password_changed"}` | `400` current password incorrect; `401` missing/invalid token; `404` account absent; `422` invalid or unchanged new password |
 | POST | `/admin/students` | Create a student login linked to the Registrar roster | Admin bearer token; student identity, contact, program/year, and status fields must match the synced Registrar row | `201 StudentAccount` | `401` missing/invalid token; `403` non-admin; `404` unknown student ID; `409` duplicate username; `422` mismatched/invalid fields |
 | POST | `/admin/officers` | Create an office staff login | Admin bearer token; `{"username":"lib.staff","password":"long-passphrase","firstname":"Library","lastname":"Staff","office":"library"}` | `201 Officer` (`role` is set to `staff`) | `401` missing/invalid token; `403` non-admin; `409` duplicate username; `422` invalid fields |
 | PATCH | `/admin/students/{student_id}` | Update a student login | Admin bearer token; optional `username` and/or `password` | `200 StudentAccount` | `401` missing/invalid token; `403` non-admin; `404` account absent; `409` duplicate username; `422` empty/invalid patch |
@@ -25,22 +30,31 @@ Base path: `/api/v1`. The API serves local JSON over HTTP during development. St
 | PUT | `/student-affairs/{student_id}` | Save Student Affairs checks | `{"org_ok":true,"equipment_ok":false,"notes":"Return lab key"}`; Student Affairs staff or admin bearer token | `200 Clearance` | `401` missing/invalid token; `403` wrong role/office; `404` student absent; `422` invalid body/ID |
 | GET | `/reports/clearance?format=json` | Export masked clearance report | `format=json`, `csv`, or `xml`; bearer token for `staff` or `admin` | `200` selected media type | `401` missing/invalid token; `403` wrong role; `422` unsupported format |
 | GET | `/deadline` | Calculate deadline from configured start and working-day count | Bearer token for any role | `200 Deadline` | `401` missing/invalid token; `502` holiday service failure; `422` invalid configuration |
+| POST | `/slips/issue` | Issue a short-lived clearance QR/slip code for the logged-in student when clearance is CLEARED | Student bearer token; no body | `201 {"code":"...","student_id":"2026-12345","expires_at":"..."}` | `401` missing/invalid token; `403` account has no student ID; `404` student absent; `409` clearance is on HOLD |
+| POST | `/slips/verify` | Verify an issued slip and return current clearance status | Any authenticated role; `{"code":"..."}` | `200 SlipVerification` with `valid`, student, office statuses, and expiry | `401` missing/invalid token; `422` invalid body; invalid/expired/revoked codes return `200 {"valid":false,...}` |
 | POST | `/admin/sync-registrar` | Fetch and upsert Registrar masterlist | Admin bearer token | `200 {"status":"synced","students_synced":40}` | `401` missing/invalid token; `403` wrong role; `502` Registrar unavailable, HTTP error, invalid JSON, or invalid records |
+| GET | `/admin/rejects?limit=50&offset=0` | List import rejects without exposing raw source rows | Admin bearer token; pagination | `200 {"total":1,"limit":50,"offset":0,"data":[...]}` | `401` missing/invalid token; `403` non-admin; `422` invalid pagination |
+| GET | `/admin/audit?limit=50&offset=0` | List API audit events for account, clearance, slip, and Registrar sync actions | Admin bearer token; pagination | `200 {"total":1,"limit":50,"offset":0,"data":[...]}` | `401` missing/invalid token; `403` non-admin; `422` invalid pagination |
 
 ## Role-based access
 
-Every protected route requires `Authorization: Bearer <access_token>`. The API verifies the token, reloads the user's current role from SQLite, and then checks route permissions. `/auth/me` lets the client read the current user's role for displaying the correct interface; backend route checks remain authoritative.
+Every protected route requires `Authorization: Bearer <access_token>`. The API verifies the token, requires its server-side session to remain active, updates the session's last-seen time, reloads the user's current role from SQLite, and then checks route permissions. `/auth/me` lets the client read the current user's role for displaying the correct interface; backend route checks remain authoritative. Log in again after deploying session support because previously issued tokens have no session record. Logging out revokes only the current token; changing a password revokes all the account's other active sessions.
 
 | Capability | Student | Staff | Admin |
 |---|:---:|:---:|:---:|
 | Read own profile and role (`GET /auth/me`) | Yes | Yes | Yes |
+| Read complete own profile (`GET /profile`) | Yes | Yes | Yes |
+| Change own password (`PATCH /profile/password`) | Yes | Yes | Yes |
 | Read own clearance (`GET /students/me/clearance`) | Yes | — | — |
 | List and look up students | — | Yes | Yes |
 | Sign off or hold for assigned office | — | Assigned office only | Any office |
 | Update Student Affairs checks | — | Student Affairs office only | Yes |
 | Read clearance reports | — | Yes | Yes |
 | Read deadline | Yes | Yes | Yes |
+| Issue clearance slip | Own account, CLEARED only | — | — |
+| Verify clearance slip | Yes | Yes | Yes |
 | Create/delete student and officer accounts, sync Registrar, list officers | — | — | Yes |
+| Read import rejects and API audit events | — | — | Yes |
 
 `LoginResponse` example:
 

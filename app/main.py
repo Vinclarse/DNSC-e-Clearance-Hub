@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import re
+import hashlib
+import json
+import secrets
 import sqlite3
 from datetime import timedelta
 from typing import Literal
@@ -95,6 +98,18 @@ class StudentAffairsUpdate(BaseModel):
     notes: str | None = Field(default=None, max_length=1000)
 
 
+class SlipVerifyRequest(BaseModel):
+    code: str = Field(min_length=20, max_length=200)
+
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=72)
+    new_password: str = Field(min_length=10, max_length=72)
+
+    class Config:
+        extra = "forbid"
+
+
 def _require_student(student_id: str) -> None:
     if not STUDENT_ID_PATTERN.fullmatch(student_id):
         raise HTTPException(status_code=422, detail="student_id must use YYYY-NNNNN format")
@@ -103,6 +118,19 @@ def _require_student(student_id: str) -> None:
 def _check_office_access(user: dict, office: str) -> None:
     if user["role"] == "staff" and user["office"] != office:
         raise HTTPException(status_code=403, detail="Staff may only act for their assigned office")
+
+
+def _write_audit(conn, actor: dict, action: str, target_type: str, target_id: str | int | None,
+                 details: dict | None = None) -> None:
+    execute(
+        conn,
+        """INSERT INTO audit_events
+           (actor_user_id, actor_username, action, target_type, target_id, details)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (actor["id"], actor["username"], action, target_type,
+         str(target_id) if target_id is not None else None,
+         json.dumps(details, separators=(",", ":")) if details else None),
+    )
 
 
 def _clearance(conn, student_id: str) -> dict:
@@ -165,10 +193,20 @@ def login(payload: LoginRequest) -> dict:
         raise HTTPException(status_code=401, detail="Invalid username or password")
     user_data = dict(user)
     token, expires_in = create_access_token(user_data)
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    with get_db() as conn:
+        session_id = execute(
+            conn,
+            """INSERT INTO user_sessions (user_id, token_hash, expires_at)
+               VALUES (?, ?, datetime('now', ?))""",
+            (user_data["id"], token_hash, f"+{expires_in} seconds"),
+        ).lastrowid
+        _write_audit(conn, user_data, "session.created", "session", session_id)
     return {
         "access_token": token,
         "token_type": "bearer",
         "expires_in": expires_in,
+        "session_id": session_id,
         "user": {
             "role": user_data["role"],
             "office": user_data["office"],
@@ -193,9 +231,114 @@ def current_account(current_user: dict = Depends(require_roles("student", "staff
     }
 
 
+@app.post("/api/v1/auth/logout", tags=["auth"])
+def logout(current_user: dict = Depends(require_roles("student", "staff", "admin"))) -> dict:
+    """Revoke the bearer token's server-side session."""
+    with get_db() as conn:
+        result = execute(
+            conn,
+            """UPDATE user_sessions SET revoked_at = datetime('now')
+               WHERE id = ? AND user_id = ? AND revoked_at IS NULL""",
+            (current_user["_session_id"], current_user["id"]),
+        )
+        if result.rowcount:
+            _write_audit(conn, current_user, "session.revoked", "session", current_user["_session_id"], {"reason": "logout"})
+    return {"status": "logged_out"}
+
+
+@app.get("/api/v1/auth/sessions", tags=["auth"])
+def list_sessions(current_user: dict = Depends(require_roles("student", "staff", "admin"))) -> dict:
+    """List the authenticated user's active sessions without returning token material."""
+    with get_db() as conn:
+        rows = conn.execute(
+            """SELECT id, created_at, last_seen, expires_at
+               FROM user_sessions
+               WHERE user_id = ? AND revoked_at IS NULL AND expires_at > datetime('now')
+               ORDER BY last_seen DESC, id DESC""",
+            (current_user["id"],),
+        ).fetchall()
+    return {
+        "data": [
+            {**dict(row), "current": row["id"] == current_user["_session_id"]}
+            for row in rows
+        ]
+    }
+
+
+@app.delete("/api/v1/auth/sessions/{session_id}", tags=["auth"])
+def revoke_session(session_id: int, current_user: dict = Depends(require_roles("student", "staff", "admin"))) -> dict:
+    """Revoke one of the authenticated user's sessions."""
+    with get_db() as conn:
+        result = execute(
+            conn,
+            """UPDATE user_sessions SET revoked_at = datetime('now')
+               WHERE id = ? AND user_id = ? AND revoked_at IS NULL AND expires_at > datetime('now')""",
+            (session_id, current_user["id"]),
+        )
+        if result.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Active session not found")
+        _write_audit(conn, current_user, "session.revoked", "session", session_id,
+                     {"reason": "user_revoked"})
+    return {"status": "session_revoked", "session_id": session_id}
+
+
+@app.get("/api/v1/profile", tags=["profile"])
+def get_profile(current_user: dict = Depends(require_roles("student", "staff", "admin"))) -> dict:
+    """Return the authenticated account's profile and linked Registrar details, when applicable."""
+    with get_db() as conn:
+        account = fetchone(
+            conn,
+            """SELECT u.id, u.username, u.role, u.firstname, u.lastname,
+                      u.student_id, u.office, u.created_at,
+                      s.middle_initial, s.email, s.program_code, s.program_name,
+                      s.year_level, s.status AS enrollment_status
+               FROM users AS u
+               LEFT JOIN students AS s ON s.student_id = u.student_id
+               WHERE u.id = ?""",
+            (current_user["id"],),
+        )
+    if account is None:
+        raise HTTPException(status_code=404, detail="Account not found")
+    profile = dict(account)
+    if profile["student_id"] is None:
+        profile.pop("middle_initial")
+        profile.pop("email")
+        profile.pop("program_code")
+        profile.pop("program_name")
+        profile.pop("year_level")
+        profile.pop("enrollment_status")
+    return profile
+
+
+@app.patch("/api/v1/profile/password", tags=["profile"])
+def change_password(payload: PasswordChangeRequest,
+                    current_user: dict = Depends(require_roles("student", "staff", "admin"))) -> dict:
+    """Change the authenticated account password after confirming the current password."""
+    if len(payload.current_password.encode("utf-8")) > 72 or len(payload.new_password.encode("utf-8")) > 72:
+        raise HTTPException(status_code=422, detail="Passwords cannot exceed 72 UTF-8 bytes")
+    with get_db() as conn:
+        account = fetchone(conn, "SELECT password_hash FROM users WHERE id = ?", (current_user["id"],))
+        if account is None:
+            raise HTTPException(status_code=404, detail="Account not found")
+        if not verify_password(payload.current_password, account["password_hash"]):
+            raise HTTPException(status_code=400, detail="Current password is incorrect")
+        if verify_password(payload.new_password, account["password_hash"]):
+            raise HTTPException(status_code=422, detail="New password must differ from the current password")
+        new_hash = bcrypt.hashpw(payload.new_password.encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("ascii")
+        execute(conn, "UPDATE users SET password_hash = ? WHERE id = ?", (new_hash, current_user["id"]))
+        execute(
+            conn,
+            """UPDATE user_sessions SET revoked_at = datetime('now')
+               WHERE user_id = ? AND id <> ? AND revoked_at IS NULL""",
+            (current_user["id"], current_user["_session_id"]),
+        )
+        _write_audit(conn, current_user, "account.password_changed", "user", current_user["id"])
+    return {"status": "password_changed"}
+
+
 def _create_account(username: str, password: str, firstname: str, lastname: str,
                     role: Literal["student", "staff"], student_id: str | None, office: str | None,
-                    student_payload: StudentAccountCreate | None = None) -> dict:
+                    actor: dict, student_payload: StudentAccountCreate | None = None) -> dict:
     username = username.strip()
     firstname = firstname.strip()
     lastname = lastname.strip()
@@ -251,6 +394,9 @@ def _create_account(username: str, password: str, firstname: str, lastname: str,
             )
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code=409, detail="Username already exists or account data is invalid") from exc
+        _write_audit(conn, actor, "account.created", role,
+                     student_id or cursor.lastrowid,
+                     {"username": username, "office": office} if office else {"username": username})
     result = {
         "id": cursor.lastrowid,
         "username": username,
@@ -279,7 +425,7 @@ def _create_account(username: str, password: str, firstname: str, lastname: str,
 def create_student_account(payload: StudentAccountCreate, current_user: dict = Depends(require_roles("admin"))) -> dict:
     return _create_account(
         payload.username, payload.password, payload.firstname, payload.lastname,
-        "student", payload.student_id, None, payload,
+        "student", payload.student_id, None, current_user, payload,
     )
 
 
@@ -287,7 +433,7 @@ def create_student_account(payload: StudentAccountCreate, current_user: dict = D
 def create_officer_account(payload: OfficerCreate, current_user: dict = Depends(require_roles("admin"))) -> dict:
     return _create_account(
         payload.username, payload.password, payload.firstname, payload.lastname,
-        "staff", None, payload.office,
+        "staff", None, payload.office, current_user,
     )
 
 
@@ -299,6 +445,7 @@ def delete_student_account(student_id: str, current_user: dict = Depends(require
         result = conn.execute("DELETE FROM users WHERE role = 'student' AND student_id = ?", (student_id,))
         if result.rowcount == 0:
             raise HTTPException(status_code=404, detail="Student account not found")
+        _write_audit(conn, current_user, "account.deleted", "student", student_id)
     return Response(status_code=204)
 
 
@@ -309,6 +456,7 @@ def delete_officer_account(officer_id: int, current_user: dict = Depends(require
         result = conn.execute("DELETE FROM users WHERE id = ? AND role = 'staff'", (officer_id,))
         if result.rowcount == 0:
             raise HTTPException(status_code=404, detail="Officer account not found")
+        _write_audit(conn, current_user, "account.deleted", "staff", officer_id)
     return Response(status_code=204)
 
 
@@ -333,7 +481,7 @@ def _validate_patch_values(values: dict) -> dict:
     return values
 
 
-def _patch_account(user_id: int, role: Literal["student", "staff"], patch: dict) -> dict:
+def _patch_account(user_id: int, role: Literal["student", "staff"], patch: dict, actor: dict) -> dict:
     values = _validate_patch_values(patch)
     allowed_columns = {
         "student": {"username", "password_hash"},
@@ -364,6 +512,9 @@ def _patch_account(user_id: int, role: Literal["student", "staff"], patch: dict)
             "SELECT id, username, role, firstname, lastname, student_id, office FROM users WHERE id = ?",
             (user_id,),
         )
+        changed_fields = ["password" if key == "password_hash" else key for key in values]
+        _write_audit(conn, actor, "account.updated", role, user_id,
+                     {"fields": sorted(changed_fields)})
     return dict(updated)
 
 
@@ -383,7 +534,7 @@ def patch_student_account(
         )
     if account is None:
         raise HTTPException(status_code=404, detail="Student account not found")
-    return _patch_account(account["id"], "student", payload.dict(exclude_unset=True))
+    return _patch_account(account["id"], "student", payload.dict(exclude_unset=True), current_user)
 
 
 @app.patch("/api/v1/admin/officers/{officer_id}", tags=["admin"])
@@ -392,7 +543,7 @@ def patch_officer_account(
     payload: OfficerAccountPatch,
     current_user: dict = Depends(require_roles("admin")),
 ) -> dict:
-    return _patch_account(officer_id, "staff", payload.dict(exclude_unset=True))
+    return _patch_account(officer_id, "staff", payload.dict(exclude_unset=True), current_user)
 
 
 @app.get("/api/v1/students/me/clearance", tags=["students"])
@@ -478,6 +629,7 @@ def sign_off(office: Office, payload: OfficeAction, current_user: dict = Depends
                    status='CLEARED', reason=NULL, updated_at=datetime('now')""",
             (student_id, office),
         )
+        _write_audit(conn, current_user, "clearance.signoff", "student", student_id, {"office": office})
         return _clearance(conn, student_id)
 
 
@@ -500,6 +652,8 @@ def put_hold(office: Office, payload: OfficeAction, current_user: dict = Depends
                    status='HOLD', reason=excluded.reason, updated_at=datetime('now')""",
             (student_id, office, reason),
         )
+        _write_audit(conn, current_user, "clearance.hold", "student", student_id,
+                     {"office": office, "reason": reason})
         return _clearance(conn, student_id)
 
 
@@ -528,6 +682,8 @@ def update_student_affairs(student_id: str, payload: StudentAffairsUpdate, curre
             (student_id, payload.org_ok, payload.equipment_ok, payload.notes, status, "; ".join(reasons) or None),
         )
         execute(conn, "DELETE FROM office_status_overrides WHERE student_id = ? AND office = 'student_affairs'", (student_id,))
+        _write_audit(conn, current_user, "student_affairs.updated", "student", student_id,
+                     {"status": status, "org_ok": payload.org_ok, "equipment_ok": payload.equipment_ok})
         return _clearance(conn, student_id)
 
 
@@ -560,6 +716,102 @@ def clearance_deadline(current_user: dict = Depends(require_roles("student", "st
     }
 
 
+@app.post("/api/v1/slips/issue", status_code=201, tags=["slips"])
+def issue_clearance_slip(current_user: dict = Depends(require_roles("student"))) -> dict:
+    """Issue a short-lived opaque verification code for the logged-in student's clearance."""
+    student_id = current_user.get("student_id")
+    if not student_id:
+        raise HTTPException(status_code=403, detail="Student account has no linked student ID")
+    with get_db() as conn:
+        clearance = _clearance(conn, student_id)
+        if clearance["overall"] != "CLEARED":
+            raise HTTPException(status_code=409, detail={"message": "A slip can only be issued when clearance is CLEARED", "clearance": clearance})
+        code = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        row = fetchone(
+            conn,
+            """INSERT INTO clearance_slips (token_hash, student_id, issued_by, expires_at)
+               VALUES (?, ?, ?, datetime('now', '+15 minutes'))
+               RETURNING created_at, expires_at""",
+            (token_hash, student_id, current_user["id"]),
+        )
+        _write_audit(conn, current_user, "slip.issued", "student", student_id,
+                     {"expires_at": row["expires_at"]})
+        return {"code": code, "student_id": student_id, "expires_at": row["expires_at"]}
+
+
+@app.post("/api/v1/slips/verify", tags=["slips"])
+def verify_clearance_slip(payload: SlipVerifyRequest,
+                           current_user: dict = Depends(require_roles("student", "staff", "admin"))) -> dict:
+    """Verify a QR/slip code without storing or returning the original code."""
+    token_hash = hashlib.sha256(payload.code.encode("utf-8")).hexdigest()
+    with get_db() as conn:
+        slip = fetchone(
+            conn,
+            """SELECT student_id, created_at, expires_at, revoked_at,
+                      expires_at > datetime('now') AS is_unexpired
+               FROM clearance_slips WHERE token_hash = ?""",
+            (token_hash,),
+        )
+        if slip is None:
+            return {"valid": False, "reason": "invalid_or_not_found"}
+        if slip["revoked_at"] is not None:
+            return {"valid": False, "reason": "revoked"}
+        if not slip["is_unexpired"]:
+            return {"valid": False, "reason": "expired", "expires_at": slip["expires_at"]}
+        clearance = _clearance(conn, slip["student_id"])
+        if clearance["overall"] != "CLEARED":
+            return {"valid": False, "reason": "clearance_no_longer_cleared", "student_id": slip["student_id"], "overall": clearance["overall"]}
+        return {
+            "valid": True,
+            "student_id": slip["student_id"],
+            "name": clearance["name"],
+            "overall": clearance["overall"],
+            "offices": clearance["offices"],
+            "issued_at": slip["created_at"],
+            "expires_at": slip["expires_at"],
+        }
+
+
+@app.get("/api/v1/admin/rejects", tags=["admin"])
+def list_import_rejects(
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_user: dict = Depends(require_roles("admin")),
+) -> dict:
+    """List import rejects for the admin console; raw source rows are excluded."""
+    with get_db() as conn:
+        total = fetchone(conn, "SELECT COUNT(*) AS total FROM import_rejects")["total"]
+        rows = conn.execute(
+            """SELECT id, source, file_name, row_ref, reason, created_at
+               FROM import_rejects ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?""",
+            (limit, offset),
+        ).fetchall()
+    return {"total": total, "limit": limit, "offset": offset, "data": [dict(row) for row in rows]}
+
+
+@app.get("/api/v1/admin/audit", tags=["admin"])
+def list_audit_events(
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_user: dict = Depends(require_roles("admin")),
+) -> dict:
+    """List account, clearance, and slip actions recorded by the Hub API."""
+    with get_db() as conn:
+        total = fetchone(conn, "SELECT COUNT(*) AS total FROM audit_events")["total"]
+        rows = conn.execute(
+            """SELECT id, actor_user_id, actor_username, action, target_type, target_id, details, created_at
+               FROM audit_events ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?""",
+            (limit, offset),
+        ).fetchall()
+    data = []
+    for row in rows:
+        item = dict(row)
+        item["details"] = json.loads(item["details"]) if item["details"] else None
+        data.append(item)
+    return {"total": total, "limit": limit, "offset": offset, "data": data}
+
+
 @app.post("/api/v1/admin/sync-registrar", tags=["admin"])
 def sync_registrar(current_user: dict = Depends(require_roles("admin"))) -> dict[str, int | str]:
     settings = get_settings()
@@ -567,6 +819,8 @@ def sync_registrar(current_user: dict = Depends(require_roles("admin"))) -> dict
         students = fetch_students(settings.registrar_base_url, settings.registrar_api_key)
         with get_db() as conn:
             count = load_students(conn, students)
+            _write_audit(conn, current_user, "registrar.synced", "registrar_masterlist", None,
+                         {"students_synced": count})
     except RegistrarAPIError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     except (KeyError, TypeError, ValueError) as exc:

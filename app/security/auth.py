@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
@@ -57,15 +58,29 @@ def require_roles(*roles: str) -> Callable:
             user_id = int(claims["sub"])
         except (jwt.InvalidTokenError, KeyError, TypeError, ValueError) as exc:
             raise HTTPException(status_code=401, detail="Invalid or expired token", headers={"WWW-Authenticate": "Bearer"}) from exc
+        token_hash = hashlib.sha256(credentials.credentials.encode("utf-8")).hexdigest()
         with get_db() as conn:
             user = fetchone(
                 conn,
                 "SELECT id, username, role, student_id, office, firstname, lastname FROM users WHERE id = ?",
                 (user_id,),
             )
+            session = fetchone(
+                conn,
+                """SELECT id FROM user_sessions
+                   WHERE user_id = ? AND token_hash = ? AND revoked_at IS NULL
+                     AND expires_at > datetime('now')""",
+                (user_id, token_hash),
+            )
+            if session is not None:
+                conn.execute("UPDATE user_sessions SET last_seen = datetime('now') WHERE id = ?", (session["id"],))
         if user is None:
             raise HTTPException(status_code=401, detail="Account no longer exists", headers={"WWW-Authenticate": "Bearer"})
+        if session is None:
+            raise HTTPException(status_code=401, detail="Session is expired or revoked; log in again", headers={"WWW-Authenticate": "Bearer"})
         current = dict(user)
+        current["_session_id"] = session["id"]
+        current["_token_hash"] = token_hash
         if current["role"] not in roles:
             raise HTTPException(status_code=403, detail="Your role cannot access this endpoint")
         return current
