@@ -1,6 +1,6 @@
 # DNSC e-Clearance Hub (Track A)
 
-**Status:** Data import workflows (R1, R2, R9, R10 + R14 importer gate) and the initial Hub API are implemented. The front-end client is built separately by the Front-End/QA role.
+**Status:** Data import (R1, R2, R9, R10 + R14), Hub API (R5–R7), and Security controls (R11–R16) are implemented. Front-end/QA polish continues under `client/` and `docs/FRONTEND_PLAN.md`.
 
 Group project for IT312. Planned stack: **Python + FastAPI + SQLite** and a **plain HTML/CSS/JS** client (no Vite/React). The data-integration importer itself uses only the Python standard library.
 
@@ -12,12 +12,12 @@ Group project for IT312. Planned stack: **Python + FastAPI + SQLite** and a **pl
 | `app/api/` | Reserved for route modules; current FastAPI entry point is `app/main.py` |
 | `app/clients/` | Registrar + Nager.Date clients |
 | `app/importers/` | Library XML + Accounting CSV adapters |
-| `app/security/` | Authentication, role checks, HMAC, slips, masking |
+| `app/security/` | Auth, validation, HMAC, slips, masking, audit (R11–R16) |
 | `app/services/` | Future clearance computation |
-| `client/` | Future plain web/PWA UI (no Vite) |
-| `scripts/` | Future import / seed / schedule helpers |
-| `tests/` | Future test cases (20+) |
-| `docs/` | API + data mapping specs (Week 15) |
+| `client/` | Plain HTML/CSS/JS Hub UI (no Vite) |
+| `scripts/` | Import / seed / schedule helpers |
+| `tests/` | Data-integration + security tests |
+| `docs/` | API, data mapping, security specs |
 | `data/` | SQLite database file location |
 | `drop_folder/` | Incoming office export files |
 | `archive/` | Processed import files |
@@ -59,7 +59,17 @@ Expected starter results: Library 25 accepted / 4 rejected, Accounting 40 accept
 
 Windows PowerShell setup, `.env` configuration, first admin creation, Registrar mock, and Swagger instructions are in [docs/API_SETUP.md](docs/API_SETUP.md). The endpoint contract is in [docs/API_SPEC.md](docs/API_SPEC.md).
 
+## Security (implemented)
+
+Controls and demo checklist: [docs/SECURITY.md](docs/SECURITY.md).
+
+```powershell
+# Security + data-integration tests
+.\.venv\Scripts\python.exe -m unittest discover tests
+```
+
+Required local secrets (see `.env.example`): `HUB_SECRET_KEY`, `HUB_SLIP_KEY`, `HUB_HMAC_KEY` / `STARTER_HMAC_KEY`.
+
 ## Remaining work
 
-- Complete slip, audit, and other security workflows assigned to the Security Engineer.
-- Build the plain HTML/CSS/JS client and QA evidence per `docs/FRONTEND_PLAN.md`.
+- Front-end/QA evidence and polish per `docs/FRONTEND_PLAN.md`.
