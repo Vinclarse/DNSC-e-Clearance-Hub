@@ -196,35 +196,57 @@ const roleTabs = {
 
     student: [
 
-        { id: "dashboard", label: "Dashboard", icon: "⌂" },
-        { id: "clearance", label: "My Clearance", icon: "▤" },
-        { id: "history", label: "Clearance History", icon: "◷" },
-        { id: "profile", label: "My Profile", icon: "♙" }
+        { id: "dashboard", label: "Dashboard", icon: "/assets/feature-progress-tracking.svg" },
+        { id: "clearance", label: "My Clearance", icon: "/assets/feature-office-approval.svg" },
+        { id: "history", label: "Clearance History", icon: "/assets/status-completed.svg" },
+        { id: "profile", label: "My Profile", icon: "/assets/role-student.svg" }
 
     ],
 
     staff: [
 
-        { id: "clearance", label: "Clearance Look-up", icon: "▤" },
-        { id: "staff", label: "Office Desk", icon: "▣" },
-        { id: "reports", label: "Reports", icon: "▥" },
-        { id: "deadline", label: "Deadline", icon: "◷" },
-        { id: "verify", label: "Verify Slip", icon: "✓" }
+        { id: "clearance", label: "Clearance Look-up", icon: "/assets/feature-office-approval.svg" },
+        { id: "staff", label: "Office Desk", icon: "/assets/role-clearance-officer.svg" },
+        { id: "reports", label: "Reports", icon: "/assets/feature-secure-records.svg" },
+        { id: "deadline", label: "Deadline", icon: "/assets/status-pending.svg" },
+        { id: "verify", label: "Verify Slip", icon: "/assets/feature-qr-verification.svg" }
 
     ],
 
     admin: [
 
-        { id: "dashboard", label: "Dashboard", icon: "⌂" },
-        { id: "students", label: "Student Records", icon: "♙" },
-        { id: "officers", label: "Officer Management", icon: "♧" },
-        { id: "monitoring", label: "Clearance Monitoring", icon: "▤" },
-        { id: "reports", label: "Reports", icon: "▥" },
-        { id: "settings", label: "Settings", icon: "⚙" }
+        { id: "dashboard", label: "Dashboard", icon: "/assets/feature-progress-tracking.svg" },
+        { id: "students", label: "Student Records", icon: "/assets/role-student.svg" },
+        { id: "officers", label: "Officer Management", icon: "/assets/role-clearance-officer.svg" },
+        { id: "monitoring", label: "Clearance Monitoring", icon: "/assets/status-in-progress.svg" },
+        { id: "reports", label: "Reports", icon: "/assets/feature-secure-records.svg" },
+        { id: "settings", label: "Settings", icon: "/assets/role-administrator.svg" }
 
     ]
 
 };
+
+const OFFICE_ICONS = {
+    library: "/assets/office-library.svg",
+    accounting: "/assets/office-accounting.svg",
+    student_affairs: "/assets/office-student-affairs.svg",
+    registrar: "/assets/shield-check.svg"
+};
+
+const STATUS_ICONS = {
+    cleared: "/assets/status-approved.svg",
+    hold: "/assets/status-rejected.svg",
+    pending: "/assets/status-pending.svg",
+    unknown: "/assets/status-in-progress.svg"
+};
+
+function officeIconSrc(officeKey) {
+    return OFFICE_ICONS[officeKey] || "/assets/feature-office-approval.svg";
+}
+
+function statusIconSrc(statusClass) {
+    return STATUS_ICONS[statusClass] || STATUS_ICONS.unknown;
+}
 
 
 // =================================
@@ -403,7 +425,7 @@ function renderNavigation(role) {
         button.className = "nav-button";
 
         button.innerHTML = `
-            <span class="nav-icon">${tab.icon}</span>
+            <span class="nav-icon"><img class="nav-icon-img" src="${tab.icon}" alt=""></span>
             <span>${tab.label}</span>
         `;
 
@@ -654,7 +676,10 @@ async function loadAdminDashboard() {
                     return `
                         <div class="dashboard-department-item">
                             <div class="dashboard-department-heading">
-                                <span>${department.name}</span>
+                                <span class="department-label">
+                                    <img class="department-icon" src="${officeIconSrc(department.key)}" alt="">
+                                    ${department.name}
+                                </span>
                                 <strong>${cleared} / ${totalClearanceRecords}</strong>
                             </div>
 
@@ -1242,7 +1267,8 @@ function loadStaffClearance() {
                     return `
                         <div class="clearance-office-item">
 
-                            <div class="office-status-indicator status-${statusClass}">
+                            <div class="office-icon-badge">
+                                <img src="${officeIconSrc(office)}" alt="" width="18" height="18">
                             </div>
 
                             <div class="office-clearance-details">
@@ -1256,6 +1282,7 @@ function loadStaffClearance() {
                             </div>
 
                             <span class="status-badge status-${statusClass}">
+                                <img class="status-badge-icon" src="${statusIconSrc(statusClass)}" alt="">
                                 ${escapeHTML(status)}
                             </span>
 
@@ -2739,12 +2766,15 @@ function renderOfficeClearanceCards(offices) {
             const statusClass = status.toLowerCase().replace(/[^a-z0-9-]/g, "");
             return `
                 <div class="clearance-office-item">
-                    <div class="office-status-indicator status-${statusClass}"></div>
+                    <div class="office-icon-badge">
+                        <img src="${officeIconSrc(office)}" alt="" width="18" height="18">
+                    </div>
                     <div class="office-clearance-details">
                         <h4>${escapeHTML(office.replace(/_/g, " "))}</h4>
                         <p>${escapeHTML(details.reason || "No remarks provided.")}</p>
                     </div>
                     <span class="status-badge status-${statusClass}">
+                        <img class="status-badge-icon" src="${statusIconSrc(statusClass)}" alt="">
                         ${escapeHTML(status)}
                     </span>
                 </div>
@@ -2754,26 +2784,202 @@ function renderOfficeClearanceCards(offices) {
 }
 
 
+function goToStudentSection(label, fallbackId) {
+    const button = [...document.querySelectorAll(".nav-button")]
+        .find(item => item.textContent.includes(label));
+    if (button) button.click();
+    else showSection(fallbackId);
+}
+
 async function loadStudentDashboard() {
     const dashboardContent = document.getElementById("dashboardContent");
     const user = JSON.parse(sessionStorage.getItem(USER_KEY) || "{}");
 
     dashboardContent.innerHTML = `
-        <div class="welcome-card">
-            <h2>Welcome, ${escapeHTML(userDisplayName(user))}!</h2>
-            <p>Check your clearance status, issue a QR slip when cleared, and track the deadline from the menu.</p>
-            <div class="row" style="margin-top:1rem;display:flex;gap:.6rem;flex-wrap:wrap;">
-                <button type="button" class="btn-primary" id="goToMyClearance">Open My Clearance</button>
+        <div class="student-dashboard page-fade-in">
+            <div class="student-welcome-card">
+                <p class="welcome-eyebrow">Student portal</p>
+                <h2>Welcome, ${escapeHTML(userDisplayName(user))}!</h2>
+                <p class="student-welcome-text">Loading your clearance overview...</p>
             </div>
         </div>
     `;
 
-    document.getElementById("goToMyClearance").onclick = () => {
-        const button = [...document.querySelectorAll(".nav-button")]
-            .find(item => item.textContent.includes("My Clearance"));
-        if (button) button.click();
-        else showSection("clearance");
-    };
+    let clearance = null;
+    let deadline = null;
+
+    try {
+        clearance = await api("/students/me/clearance");
+    } catch (_error) {
+        clearance = null;
+    }
+
+    try {
+        deadline = await api("/deadline");
+    } catch (_error) {
+        deadline = null;
+    }
+
+    const overall = clearance?.overall || "UNKNOWN";
+    const overallClass = overall.toLowerCase().replace(/[^a-z0-9-]/g, "");
+    const offices = clearance?.offices || {};
+    const officeEntries = Object.entries(offices);
+    const clearedCount = officeEntries.filter(([, details]) => details.status === "CLEARED").length;
+    const holdCount = officeEntries.filter(([, details]) => details.status === "HOLD").length;
+    const totalOffices = officeEntries.length || 4;
+    const progressPct = Math.round((clearedCount / totalOffices) * 100);
+
+    dashboardContent.innerHTML = `
+        <div class="student-dashboard page-fade-in">
+
+            <div class="student-welcome-card">
+                <div class="student-welcome-copy">
+                    <p class="welcome-eyebrow">Student portal</p>
+                    <h2>Welcome, ${escapeHTML(userDisplayName(user))}!</h2>
+                    <p class="student-welcome-text">
+                        Track office approvals, clear holds, and issue a QR slip once your overall status is CLEARED.
+                    </p>
+                    <div class="student-welcome-actions">
+                        <button type="button" class="btn-primary" id="goToMyClearance">
+                            Open My Clearance
+                            <img src="/assets/arrow-right.svg" alt="" width="14" height="14" class="btn-inline-icon">
+                        </button>
+                        <button type="button" class="btn-secondary" id="goToProfile">
+                            View Profile
+                        </button>
+                    </div>
+                </div>
+                <div class="student-overall-chip status-${escapeHTML(overallClass)}">
+                    <img src="${statusIconSrc(overallClass)}" alt="" width="18" height="18">
+                    <div>
+                        <span>Overall status</span>
+                        <strong>${escapeHTML(overall)}</strong>
+                    </div>
+                </div>
+            </div>
+
+            <div class="student-stat-grid">
+                <div class="student-stat-card">
+                    <div class="student-stat-icon">
+                        <img src="/assets/status-approved.svg" alt="">
+                    </div>
+                    <div>
+                        <span class="student-stat-label">Offices cleared</span>
+                        <strong class="student-stat-value">${clearedCount}/${totalOffices}</strong>
+                    </div>
+                </div>
+                <div class="student-stat-card">
+                    <div class="student-stat-icon hold">
+                        <img src="/assets/status-rejected.svg" alt="">
+                    </div>
+                    <div>
+                        <span class="student-stat-label">On hold</span>
+                        <strong class="student-stat-value">${holdCount}</strong>
+                    </div>
+                </div>
+                <div class="student-stat-card">
+                    <div class="student-stat-icon">
+                        <img src="/assets/status-pending.svg" alt="">
+                    </div>
+                    <div>
+                        <span class="student-stat-label">Progress</span>
+                        <strong class="student-stat-value">${progressPct}%</strong>
+                    </div>
+                </div>
+                <div class="student-stat-card">
+                    <div class="student-stat-icon">
+                        <img src="/assets/feature-qr-verification.svg" alt="">
+                    </div>
+                    <div>
+                        <span class="student-stat-label">Clearance deadline</span>
+                        <strong class="student-stat-value">${escapeHTML(deadline?.deadline || "N/A")}</strong>
+                    </div>
+                </div>
+            </div>
+
+            <div class="student-dashboard-panels">
+                <section class="student-panel">
+                    <div class="student-panel-heading">
+                        <div>
+                            <h3>Office clearance</h3>
+                            <p>Current standing for each office</p>
+                        </div>
+                        <button type="button" class="btn-secondary btn-small" id="refreshClearanceNav">
+                            View details
+                        </button>
+                    </div>
+                    <div class="student-office-progress">
+                        ${officeEntries.length ? officeEntries.map(([office, details]) => {
+                            const status = details.status || "UNKNOWN";
+                            const statusClass = status.toLowerCase().replace(/[^a-z0-9-]/g, "");
+                            return `
+                                <div class="student-office-row">
+                                    <div class="office-icon-badge">
+                                        <img src="${officeIconSrc(office)}" alt="" width="18" height="18">
+                                    </div>
+                                    <div class="student-office-copy">
+                                        <strong>${escapeHTML(office.replace(/_/g, " "))}</strong>
+                                        <span>${escapeHTML(details.reason || (status === "CLEARED" ? "No issues on record." : "Needs attention."))}</span>
+                                    </div>
+                                    <span class="status-badge status-${statusClass}">
+                                        <img class="status-badge-icon" src="${statusIconSrc(statusClass)}" alt="">
+                                        ${escapeHTML(status)}
+                                    </span>
+                                </div>
+                            `;
+                        }).join("") : `
+                            <p class="student-empty-note">Clearance details are not available yet. Open My Clearance to retry.</p>
+                        `}
+                    </div>
+                </section>
+
+                <section class="student-panel">
+                    <div class="student-panel-heading">
+                        <div>
+                            <h3>Quick actions</h3>
+                            <p>Jump to the tools you need most</p>
+                        </div>
+                    </div>
+                    <div class="student-quick-actions">
+                        <button type="button" class="student-action-card" id="quickClearance">
+                            <img src="/assets/feature-office-approval.svg" alt="">
+                            <strong>My Clearance</strong>
+                            <span>Review office status and issue a slip</span>
+                        </button>
+                        <button type="button" class="student-action-card" id="quickHistory">
+                            <img src="/assets/status-completed.svg" alt="">
+                            <strong>Clearance History</strong>
+                            <span>Look back at previous clearance cycles</span>
+                        </button>
+                        <button type="button" class="student-action-card" id="quickProfile">
+                            <img src="/assets/role-student.svg" alt="">
+                            <strong>My Profile</strong>
+                            <span>Update account details and password</span>
+                        </button>
+                    </div>
+                    ${deadline ? `
+                        <div class="student-deadline-note">
+                            <img src="/assets/shield-check.svg" alt="" width="16" height="16">
+                            <div>
+                                <strong>Deadline reminder</strong>
+                                <p>
+                                    Complete clearance by <strong>${escapeHTML(deadline.deadline)}</strong>
+                                    (${escapeHTML(String(deadline.working_days))} working days from ${escapeHTML(deadline.from_date)}).
+                                </p>
+                            </div>
+                        </div>
+                    ` : ""}
+                </section>
+            </div>
+        </div>
+    `;
+
+    document.getElementById("goToMyClearance").onclick = () => goToStudentSection("My Clearance", "clearance");
+    document.getElementById("goToProfile").onclick = () => goToStudentSection("My Profile", "profile");
+    document.getElementById("refreshClearanceNav").onclick = () => goToStudentSection("My Clearance", "clearance");
+    document.getElementById("quickClearance").onclick = () => goToStudentSection("My Clearance", "clearance");
+    document.getElementById("quickHistory").onclick = () => goToStudentSection("Clearance History", "history");
+    document.getElementById("quickProfile").onclick = () => goToStudentSection("My Profile", "profile");
 }
 
 
@@ -2805,13 +3011,16 @@ async function loadStudentClearance() {
 
                     <div class="overall-clearance-status">
                         <div class="overall-status-info">
-                            <div class="overall-status-icon"><span>✓</span></div>
+                            <div class="overall-status-icon">
+                                <img src="${statusIconSrc(overallClass)}" alt="" width="18" height="18">
+                            </div>
                             <div>
                                 <h3>Overall Clearance</h3>
                                 <p>Current standing across all offices</p>
                             </div>
                         </div>
                         <span class="overall-status-badge status-${escapeHTML(overallClass)}">
+                            <img class="status-badge-icon" src="${statusIconSrc(overallClass)}" alt="">
                             ${escapeHTML(data.overall || "UNKNOWN")}
                         </span>
                     </div>
@@ -3382,7 +3591,8 @@ function showLoginScreen() {
     loginForm.reset();
     errorMessage.textContent = "";
     passwordInput.type = "password";
-    togglePassword.textContent = "Show";
+    togglePassword.setAttribute("aria-label", "Show password");
+    togglePassword.innerHTML = `<img src="/assets/eye.png" alt="" width="18" height="18">`;
 }
 
 
@@ -3410,12 +3620,14 @@ togglePassword.addEventListener("click", function () {
     if (passwordInput.type === "password") {
 
         passwordInput.type = "text";
-        togglePassword.textContent = "Hide";
+        togglePassword.setAttribute("aria-label", "Hide password");
+        togglePassword.innerHTML = `<img src="/assets/eye.png" alt="" width="18" height="18">`;
 
     } else {
 
         passwordInput.type = "password";
-        togglePassword.textContent = "Show";
+        togglePassword.setAttribute("aria-label", "Show password");
+        togglePassword.innerHTML = `<img src="/assets/eye.png" alt="" width="18" height="18">`;
 
     }
 

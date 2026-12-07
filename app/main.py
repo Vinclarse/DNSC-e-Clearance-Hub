@@ -5,15 +5,14 @@ from __future__ import annotations
 import re
 import hashlib
 import json
-import secrets
 import sqlite3
 from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 
-import bcrypt
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 CLIENT_DIR = Path(__file__).resolve().parent.parent / "client"
@@ -24,7 +23,10 @@ from app.config import get_settings
 from app.database import execute, fetchone, get_db, init_db
 from app.importers.registrar_loader import load_students
 from app.importers.reports import export_report
+from app.security.audit import write_audit_event
 from app.security.auth import create_access_token, require_roles, verify_password
+from app.security.passwords import hash_password
+from app.security.slips import issue_slip, verify_slip_code
 
 Office = Literal["library", "accounting", "student_affairs"]
 STUDENT_ID_PATTERN = re.compile(r"^\d{4}-\d{5}$")
@@ -102,7 +104,7 @@ class StudentAffairsUpdate(BaseModel):
 
 
 class SlipVerifyRequest(BaseModel):
-    code: str = Field(min_length=20, max_length=200)
+    code: str = Field(min_length=20, max_length=300)
 
 
 class PasswordChangeRequest(BaseModel):
@@ -125,14 +127,13 @@ def _check_office_access(user: dict, office: str) -> None:
 
 def _write_audit(conn, actor: dict, action: str, target_type: str, target_id: str | int | None,
                  details: dict | None = None) -> None:
-    execute(
+    write_audit_event(
         conn,
-        """INSERT INTO audit_events
-           (actor_user_id, actor_username, action, target_type, target_id, details)
-           VALUES (?, ?, ?, ?, ?, ?)""",
-        (actor["id"], actor["username"], action, target_type,
-         str(target_id) if target_id is not None else None,
-         json.dumps(details, separators=(",", ":")) if details else None),
+        actor=actor,
+        action=action,
+        target_type=target_type,
+        target_id=target_id,
+        details=details,
     )
 
 
@@ -329,7 +330,10 @@ def change_password(payload: PasswordChangeRequest,
             raise HTTPException(status_code=400, detail="Current password is incorrect")
         if verify_password(payload.new_password, account["password_hash"]):
             raise HTTPException(status_code=422, detail="New password must differ from the current password")
-        new_hash = bcrypt.hashpw(payload.new_password.encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("ascii")
+        try:
+            new_hash = hash_password(payload.new_password)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         execute(conn, "UPDATE users SET password_hash = ? WHERE id = ?", (new_hash, current_user["id"]))
         execute(
             conn,
@@ -356,7 +360,10 @@ def _create_account(username: str, password: str, firstname: str, lastname: str,
     if role == "student":
         _require_student(student_id)
 
-    password_hash = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("ascii")
+    try:
+        password_hash = hash_password(password)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     with get_db() as conn:
         if fetchone(conn, "SELECT id FROM users WHERE username = ?", (username,)):
             raise HTTPException(status_code=409, detail="Username already exists")
@@ -480,9 +487,10 @@ def _validate_patch_values(values: dict) -> dict:
             if not values[field]:
                 raise HTTPException(status_code=422, detail=f"{field} cannot be empty")
     if "password" in values:
-        if len(values["password"].encode("utf-8")) > 72:
-            raise HTTPException(status_code=422, detail="Password cannot exceed 72 UTF-8 bytes")
-        values["password_hash"] = bcrypt.hashpw(values.pop("password").encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("ascii")
+        try:
+            values["password_hash"] = hash_password(values.pop("password"))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     return values
 
 
@@ -723,7 +731,7 @@ def clearance_deadline(current_user: dict = Depends(require_roles("student", "st
 
 @app.post("/api/v1/slips/issue", status_code=201, tags=["slips"])
 def issue_clearance_slip(current_user: dict = Depends(require_roles("student"))) -> dict:
-    """Issue a short-lived opaque verification code for the logged-in student's clearance."""
+    """Issue an HMAC-signed clearance slip code (R15). Raw code is returned once; only the hash is stored."""
     student_id = current_user.get("student_id")
     if not student_id:
         raise HTTPException(status_code=403, detail="Student account has no linked student ID")
@@ -731,34 +739,46 @@ def issue_clearance_slip(current_user: dict = Depends(require_roles("student")))
         clearance = _clearance(conn, student_id)
         if clearance["overall"] != "CLEARED":
             raise HTTPException(status_code=409, detail={"message": "A slip can only be issued when clearance is CLEARED", "clearance": clearance})
-        code = secrets.token_urlsafe(32)
-        token_hash = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        try:
+            issued = issue_slip(student_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         row = fetchone(
             conn,
             """INSERT INTO clearance_slips (token_hash, student_id, issued_by, expires_at)
-               VALUES (?, ?, ?, datetime('now', '+15 minutes'))
+               VALUES (?, ?, ?, ?)
                RETURNING created_at, expires_at""",
-            (token_hash, student_id, current_user["id"]),
+            (issued["token_hash"], student_id, current_user["id"], issued["expires_at"]),
         )
         _write_audit(conn, current_user, "slip.issued", "student", student_id,
                      {"expires_at": row["expires_at"]})
-        return {"code": code, "student_id": student_id, "expires_at": row["expires_at"]}
+        return {"code": issued["code"], "student_id": student_id, "expires_at": row["expires_at"]}
 
 
 @app.post("/api/v1/slips/verify", tags=["slips"])
 def verify_clearance_slip(payload: SlipVerifyRequest,
                            current_user: dict = Depends(require_roles("student", "staff", "admin"))) -> dict:
-    """Verify a QR/slip code without storing or returning the original code."""
-    token_hash = hashlib.sha256(payload.code.encode("utf-8")).hexdigest()
+    """Verify HMAC signature, expiry, revocation, and current CLEARED status. Raw code is never stored."""
+    try:
+        verified = verify_slip_code(payload.code)
+    except ValueError as exc:
+        reason = str(exc)
+        if "expired" in reason:
+            return {"valid": False, "reason": "expired"}
+        if "signature" in reason or "format" in reason or "expiry" in reason:
+            return {"valid": False, "reason": "invalid_or_not_found"}
+        return {"valid": False, "reason": "invalid_or_not_found"}
     with get_db() as conn:
         slip = fetchone(
             conn,
             """SELECT student_id, created_at, expires_at, revoked_at,
                       expires_at > datetime('now') AS is_unexpired
                FROM clearance_slips WHERE token_hash = ?""",
-            (token_hash,),
+            (verified["token_hash"],),
         )
         if slip is None:
+            return {"valid": False, "reason": "invalid_or_not_found"}
+        if slip["student_id"] != verified["student_id"]:
             return {"valid": False, "reason": "invalid_or_not_found"}
         if slip["revoked_at"] is not None:
             return {"valid": False, "reason": "revoked"}
@@ -868,3 +888,18 @@ def serve_service_worker() -> FileResponse:
 @app.get("/icon.svg", include_in_schema=False)
 def serve_icon() -> FileResponse:
     return _client_file("icon.svg")
+
+
+@app.get("/favicon.png", include_in_schema=False)
+def serve_favicon_png() -> FileResponse:
+    return _client_file("assets/favicon.png")
+
+
+@app.get("/favicon.svg", include_in_schema=False)
+def serve_favicon_svg() -> FileResponse:
+    return _client_file("assets/favicon.svg")
+
+
+_assets_dir = CLIENT_DIR / "assets"
+if _assets_dir.is_dir():
+    app.mount("/assets", StaticFiles(directory=_assets_dir), name="client-assets")
