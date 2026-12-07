@@ -32,10 +32,6 @@ Set these values in `.env`:
 | Setting | Value / purpose |
 |---|---|
 | `HUB_SECRET_KEY` | Required for login tokens. Replace the placeholder with a unique secret at least 32 characters long. |
-| `HUB_SLIP_KEY` | Required for HMAC-signed clearance slips. Unique secret at least 16 characters long. |
-| `HUB_SLIP_EXPIRE_HOURS` | Slip lifetime in hours (default 72). |
-| `HUB_HMAC_KEY` | Used when the Hub signs import manifests. |
-| `STARTER_HMAC_KEY` | Demo key for starter-kit signed files. |
 | `REGISTRAR_BASE_URL` | Keep as `http://127.0.0.1:8001` (no `/docs`). |
 | `REGISTRAR_API_KEY` | Set a local development key. The Hub and Registrar mock must use the same value. |
 | `DATABASE_PATH` | Defaults to `data/clearance.db`; SQLite creates this file when the Hub starts. |

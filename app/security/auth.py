@@ -1,23 +1,27 @@
-"""JWT creation, server-side sessions, and role dependencies (R12 / R13)."""
+"""Password verification, JWT creation, and role dependencies (R12)."""
 
 from __future__ import annotations
 
 import hashlib
-import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
+import bcrypt
 import jwt
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import get_settings
 from app.database import fetchone, get_db
-from app.security.passwords import verify_password
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
-__all__ = ["verify_password", "create_access_token", "require_roles"]
+
+def verify_password(password: str, password_hash: str) -> bool:
+    try:
+        return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("ascii"))
+    except (ValueError, UnicodeEncodeError):
+        return False
 
 
 def create_access_token(user: dict) -> tuple[str, int]:
@@ -36,7 +40,6 @@ def create_access_token(user: dict) -> tuple[str, int]:
         "office": user["office"],
         "firstname": user["firstname"],
         "lastname": user["lastname"],
-        "jti": secrets.token_hex(16),
         "iat": now,
         "exp": now + timedelta(hours=hours),
     }
@@ -54,11 +57,7 @@ def require_roles(*roles: str) -> Callable:
             claims = jwt.decode(credentials.credentials, secret, algorithms=["HS256"])
             user_id = int(claims["sub"])
         except (jwt.InvalidTokenError, KeyError, TypeError, ValueError) as exc:
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid or expired token",
-                headers={"WWW-Authenticate": "Bearer"},
-            ) from exc
+            raise HTTPException(status_code=401, detail="Invalid or expired token", headers={"WWW-Authenticate": "Bearer"}) from exc
         token_hash = hashlib.sha256(credentials.credentials.encode("utf-8")).hexdigest()
         with get_db() as conn:
             user = fetchone(
@@ -76,17 +75,9 @@ def require_roles(*roles: str) -> Callable:
             if session is not None:
                 conn.execute("UPDATE user_sessions SET last_seen = datetime('now') WHERE id = ?", (session["id"],))
         if user is None:
-            raise HTTPException(
-                status_code=401,
-                detail="Account no longer exists",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
+            raise HTTPException(status_code=401, detail="Account no longer exists", headers={"WWW-Authenticate": "Bearer"})
         if session is None:
-            raise HTTPException(
-                status_code=401,
-                detail="Session is expired or revoked; log in again",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
+            raise HTTPException(status_code=401, detail="Session is expired or revoked; log in again", headers={"WWW-Authenticate": "Bearer"})
         current = dict(user)
         current["_session_id"] = session["id"]
         current["_token_hash"] = token_hash

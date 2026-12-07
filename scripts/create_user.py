@@ -7,10 +7,11 @@ import getpass
 import sys
 from pathlib import Path
 
+import bcrypt
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.database import fetchone, get_db, init_db
-from app.security.passwords import hash_password
 
 OFFICES = ("library", "accounting", "student_affairs")
 ROLES = ("student", "staff", "admin")
@@ -46,10 +47,7 @@ def main() -> None:
         parser.error("password must be at least 10 characters and at most 72 UTF-8 bytes")
 
     init_db()
-    try:
-        password_hash = hash_password(password)
-    except ValueError as exc:
-        parser.error(str(exc))
+    password_hash = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("ascii")
     with get_db() as conn:
         if fetchone(conn, "SELECT id FROM users WHERE username = ?", (username,)):
             parser.error("username already exists")

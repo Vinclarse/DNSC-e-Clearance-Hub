@@ -70,19 +70,8 @@ class Settings:
         return os.environ.get("HUB_SECRET_KEY", "")
 
     @property
-    def hub_slip_key(self) -> str:
-        return os.environ.get("HUB_SLIP_KEY", "")
-
-    @property
     def token_expire_hours(self) -> int:
         return int(os.environ.get("HUB_TOKEN_EXPIRE_HOURS", "12"))
-
-    @property
-    def slip_expire_minutes(self) -> int:
-        hours = int(os.environ.get("HUB_SLIP_EXPIRE_HOURS", "72"))
-        if hours < 1:
-            raise ValueError("HUB_SLIP_EXPIRE_HOURS must be at least 1")
-        return hours * 60
 
     @property
     def registrar_base_url(self) -> str:
