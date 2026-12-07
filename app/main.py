@@ -8,12 +8,15 @@ import json
 import secrets
 import sqlite3
 from datetime import timedelta
+from pathlib import Path
 from typing import Literal
 
 import bcrypt
 from fastapi import Depends, FastAPI, HTTPException, Query
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
+
+CLIENT_DIR = Path(__file__).resolve().parent.parent / "client"
 
 from app.clients.holidays import HolidayAPIError, calculate_deadline, fetch_ph_holidays
 from app.clients.registrar import RegistrarAPIError, fetch_students
@@ -208,6 +211,8 @@ def login(payload: LoginRequest) -> dict:
         "expires_in": expires_in,
         "session_id": session_id,
         "user": {
+            "id": user_data["id"],
+            "username": user_data["username"],
             "role": user_data["role"],
             "office": user_data["office"],
             "student_id": user_data["student_id"],
@@ -826,3 +831,40 @@ def sync_registrar(current_user: dict = Depends(require_roles("admin"))) -> dict
     except (KeyError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=f"Registrar returned invalid student data: {exc}") from exc
     return {"status": "synced", "students_synced": count}
+
+
+def _client_file(name: str) -> FileResponse:
+    path = (CLIENT_DIR / name).resolve()
+    if not str(path).startswith(str(CLIENT_DIR.resolve())) or not path.is_file():
+        raise HTTPException(status_code=404, detail="Not Found")
+    return FileResponse(path)
+
+
+@app.get("/", include_in_schema=False)
+def serve_client_index() -> FileResponse:
+    return _client_file("index.html")
+
+
+@app.get("/styles.css", include_in_schema=False)
+def serve_styles() -> FileResponse:
+    return _client_file("styles.css")
+
+
+@app.get("/app.js", include_in_schema=False)
+def serve_app_js() -> FileResponse:
+    return _client_file("app.js")
+
+
+@app.get("/manifest.json", include_in_schema=False)
+def serve_manifest() -> FileResponse:
+    return _client_file("manifest.json")
+
+
+@app.get("/sw.js", include_in_schema=False)
+def serve_service_worker() -> FileResponse:
+    return _client_file("sw.js")
+
+
+@app.get("/icon.svg", include_in_schema=False)
+def serve_icon() -> FileResponse:
+    return _client_file("icon.svg")

@@ -59,6 +59,13 @@ function authHeaders() {
 // 2. SHARED API HELPER
 // =================================
 
+function userDisplayName(user) {
+    if (!user) return "Hub User";
+    const full = [user.firstname, user.lastname].filter(Boolean).join(" ").trim();
+    return full || user.display_name || user.username || "Hub User";
+}
+
+
 async function api(path, options = {}) {
 
     const headers = {
@@ -66,40 +73,44 @@ async function api(path, options = {}) {
         ...options.headers
     };
 
+    if (options.body && !headers["Content-Type"] && !(options.body instanceof FormData)) {
+        headers["Content-Type"] = "application/json";
+    }
+
     const response = await fetch(`${API_BASE_URL}${path}`, {
         ...options,
         headers: headers
     });
 
-    const data = await response.json().catch(() => ({}));
-
     if (response.status === 401 && path !== "/auth/login") {
-
-        logout();
-
+        clearSession();
+        showLoginScreen();
         throw new Error("Your session has expired. Please log in again.");
     }
 
-    if (!response.ok) {
+    if (response.status === 204) {
+        return null;
+    }
 
-        let message = data.detail || "Something went wrong.";
+    const contentType = response.headers.get("content-type") || "";
+    let data = null;
+
+    if (contentType.includes("application/json")) {
+        data = await response.json().catch(() => ({}));
+    } else {
+        data = await response.text();
+    }
+
+    if (!response.ok) {
+        let message = (data && data.detail) || "Something went wrong.";
 
         if (Array.isArray(message)) {
-
             message = message.map(item => {
-
-                const location = item.loc
-                    ? item.loc.join(" → ")
-                    : "Validation error";
-
+                const location = item.loc ? item.loc.join(" → ") : "Validation error";
                 return `${location}: ${item.msg || "Invalid value"}`;
-
             }).join("\n");
-
-        } else if (typeof message === "object") {
-
+        } else if (typeof message === "object" && message !== null) {
             message = message.message || JSON.stringify(message);
-
         }
 
         if (response.status === 401) {
@@ -152,28 +163,28 @@ function showNotification(message, type = "success") {
 async function login(username, password) {
 
     const data = await api("/auth/login", {
-
         method: "POST",
-
-        headers: {
-            "Content-Type": "application/json"
-        },
-
         body: JSON.stringify({
             username: username,
             password: password
         })
-
     });
 
     sessionStorage.setItem(TOKEN_KEY, data.access_token);
 
-    sessionStorage.setItem(
-        USER_KEY,
-        JSON.stringify(data.user)
-    );
+    let user = data.user || {};
+    try {
+        const me = await api("/auth/me");
+        user = { ...user, ...me };
+    } catch (_error) {
+        user = {
+            ...user,
+            username: user.username || username
+        };
+    }
 
-    showDashboard(data.user);
+    sessionStorage.setItem(USER_KEY, JSON.stringify(user));
+    showDashboard(user);
 }
 
 
@@ -323,12 +334,10 @@ function showDashboard(user) {
     loginPage.hidden = true;
     appPage.hidden = false;
 
-    const displayName = user.display_name || "Hub User";
+    const displayName = userDisplayName(user);
 
-    document.getElementById("displayName").textContent =
-        displayName;
-    
-    // Update profile menu
+    document.getElementById("displayName").textContent = displayName;
+
     const profileName = document.getElementById("profileButtonName");
     const profileInitial = document.getElementById("profileInitial");
 
@@ -337,8 +346,7 @@ function showDashboard(user) {
     }
 
     if (profileInitial) {
-        profileInitial.textContent =
-            displayName.charAt(0).toUpperCase();
+        profileInitial.textContent = displayName.charAt(0).toUpperCase();
     }
 
     document.getElementById("userRole").textContent =
@@ -664,45 +672,47 @@ async function loadAdminDashboard() {
         const activityContainer =
             document.getElementById("dashboardRecentActivities");
 
-        const activityResult =
-            await api("/admin/activity-logs?limit=5");
+        try {
+            const activityResult = await api("/admin/audit?limit=5&offset=0");
 
-        if (!activityResult.data || activityResult.data.length === 0) {
-
+            if (!activityResult.data || activityResult.data.length === 0) {
+                activityContainer.innerHTML = `
+                    <div class="dashboard-empty-state">
+                        <div class="dashboard-empty-icon">◷</div>
+                        <p>No system activities recorded yet.</p>
+                    </div>
+                `;
+            } else {
+                activityContainer.innerHTML = activityResult.data.map(activity => `
+                    <div class="dashboard-activity-item">
+                        <div class="dashboard-activity-icon">◷</div>
+                        <div class="dashboard-activity-details">
+                            <strong>${escapeHTML(activity.action)}</strong>
+                            <p>${escapeHTML(activity.target_type || activity.entity_type || "system")}</p>
+                            <small>
+                                ${escapeHTML(activity.actor_username || activity.actor_user_id || "system")}
+                                ·
+                                ${escapeHTML(activity.created_at || "")}
+                            </small>
+                        </div>
+                    </div>
+                `).join("");
+            }
+        } catch (activityError) {
             activityContainer.innerHTML = `
                 <div class="dashboard-empty-state">
                     <div class="dashboard-empty-icon">◷</div>
-                    <p>No system activities recorded yet.</p>
+                    <p>Activity feed unavailable.</p>
                 </div>
             `;
-
-        } else {
-
-            activityContainer.innerHTML = activityResult.data.map(activity => `
-                <div class="dashboard-activity-item">
-                    <div class="dashboard-activity-icon">◷</div>
-
-                    <div class="dashboard-activity-details">
-                        <strong>${escapeHTML(activity.action)}</strong>
-                        <p>${escapeHTML(activity.description)}</p>
-                        <small>
-                            ${escapeHTML(activity.performed_by)}
-                            ·
-                            ${escapeHTML(activity.created_at)}
-                        </small>
-                    </div>
-                </div>
-            `).join("");
-
+            console.error("Unable to load audit feed:", activityError);
         }
 
-
     } catch (error) {
-
-        officerCount.textContent = "Unavailable";
-
-        console.error("Unable to load officer count:", error);
-
+        if (officerCount.textContent === "Loading...") {
+            officerCount.textContent = "Unavailable";
+        }
+        console.error("Unable to load dashboard stats:", error);
     }
 
 }
@@ -2722,6 +2732,242 @@ async function loadAdminOfficers() {
 
 }
 
+function renderOfficeClearanceCards(offices) {
+    return Object.entries(offices || {})
+        .map(([office, details]) => {
+            const status = details.status || "UNKNOWN";
+            const statusClass = status.toLowerCase().replace(/[^a-z0-9-]/g, "");
+            return `
+                <div class="clearance-office-item">
+                    <div class="office-status-indicator status-${statusClass}"></div>
+                    <div class="office-clearance-details">
+                        <h4>${escapeHTML(office.replace(/_/g, " "))}</h4>
+                        <p>${escapeHTML(details.reason || "No remarks provided.")}</p>
+                    </div>
+                    <span class="status-badge status-${statusClass}">
+                        ${escapeHTML(status)}
+                    </span>
+                </div>
+            `;
+        })
+        .join("");
+}
+
+
+async function loadStudentDashboard() {
+    const dashboardContent = document.getElementById("dashboardContent");
+    const user = JSON.parse(sessionStorage.getItem(USER_KEY) || "{}");
+
+    dashboardContent.innerHTML = `
+        <div class="welcome-card">
+            <h2>Welcome, ${escapeHTML(userDisplayName(user))}!</h2>
+            <p>Check your clearance status, issue a QR slip when cleared, and track the deadline from the menu.</p>
+            <div class="row" style="margin-top:1rem;display:flex;gap:.6rem;flex-wrap:wrap;">
+                <button type="button" class="btn-primary" id="goToMyClearance">Open My Clearance</button>
+            </div>
+        </div>
+    `;
+
+    document.getElementById("goToMyClearance").onclick = () => {
+        const button = [...document.querySelectorAll(".nav-button")]
+            .find(item => item.textContent.includes("My Clearance"));
+        if (button) button.click();
+        else showSection("clearance");
+    };
+}
+
+
+async function loadStudentClearance() {
+    const dashboardContent = document.getElementById("dashboardContent");
+    dashboardContent.innerHTML = `<div class="staff-clearance-page"><p>Loading your clearance...</p></div>`;
+
+    try {
+        const data = await api("/students/me/clearance");
+        const overallClass = (data.overall || "unknown").toLowerCase();
+        const canIssue = data.overall === "CLEARED";
+
+        dashboardContent.innerHTML = `
+            <div class="staff-clearance-page">
+                <div class="staff-clearance-result">
+                    <div class="student-clearance-info">
+                        <div class="student-info-main">
+                            <div class="student-info-avatar">${escapeHTML((data.name || "S").charAt(0).toUpperCase())}</div>
+                            <div>
+                                <h3>${escapeHTML(data.name || "Student")}</h3>
+                                <span class="student-id-label">${escapeHTML(data.student_id || "")}</span>
+                            </div>
+                        </div>
+                        <div class="student-info-details">
+                            <div><span>Program</span><strong>${escapeHTML(data.program_name || data.program_code || "N/A")}</strong></div>
+                            <div><span>Year Level</span><strong>${escapeHTML(data.year_level ?? "N/A")}</strong></div>
+                        </div>
+                    </div>
+
+                    <div class="overall-clearance-status">
+                        <div class="overall-status-info">
+                            <div class="overall-status-icon"><span>✓</span></div>
+                            <div>
+                                <h3>Overall Clearance</h3>
+                                <p>Current standing across all offices</p>
+                            </div>
+                        </div>
+                        <span class="overall-status-badge status-${escapeHTML(overallClass)}">
+                            ${escapeHTML(data.overall || "UNKNOWN")}
+                        </span>
+                    </div>
+
+                    <div class="clearance-office-list">
+                        <h3>Office Clearance Status</h3>
+                        ${renderOfficeClearanceCards(data.offices)}
+                    </div>
+
+                    <div class="monitoring-table-panel" style="margin-top:1rem;">
+                        <div class="monitoring-table-heading">
+                            <div>
+                                <h3>Clearance Slip</h3>
+                                <p>${canIssue
+                                    ? "Your clearance is complete. Issue a verifiable QR slip."
+                                    : "A slip can be issued only when overall status is CLEARED."}</p>
+                            </div>
+                        </div>
+                        <div style="padding:1rem;">
+                            <button type="button" class="btn-primary" id="issueSlipButton" ${canIssue ? "" : "disabled"}>
+                                Issue QR Clearance Slip
+                            </button>
+                            <div id="slipResult" style="margin-top:1rem;"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        const issueButton = document.getElementById("issueSlipButton");
+        if (issueButton && canIssue) {
+            issueButton.onclick = async () => {
+                const box = document.getElementById("slipResult");
+                issueButton.disabled = true;
+                issueButton.textContent = "Issuing...";
+                try {
+                    const slip = await api("/slips/issue", { method: "POST", body: "{}" });
+                    const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(slip.code)}`;
+                    box.innerHTML = `
+                        <div class="welcome-card">
+                            <img alt="Clearance QR" src="${qrUrl}" width="220" height="220" />
+                            <p><strong>Code:</strong> ${escapeHTML(slip.code)}</p>
+                            <p>Expires: ${escapeHTML(slip.expires_at || "N/A")}</p>
+                        </div>
+                    `;
+                    showNotification("Clearance slip issued.", "success");
+                } catch (error) {
+                    box.innerHTML = `<p class="error-message">${escapeHTML(error.message)}</p>`;
+                    showNotification(error.message, "error");
+                } finally {
+                    issueButton.disabled = false;
+                    issueButton.textContent = "Issue QR Clearance Slip";
+                }
+            };
+        }
+    } catch (error) {
+        dashboardContent.innerHTML = `
+            <div class="welcome-card">
+                <h2>Unable to load clearance</h2>
+                <p class="error-message">${escapeHTML(error.message)}</p>
+            </div>
+        `;
+    }
+}
+
+
+async function loadDeadlineView() {
+    const dashboardContent = document.getElementById("dashboardContent");
+    dashboardContent.innerHTML = `<div class="welcome-card"><p>Loading clearance deadline...</p></div>`;
+
+    try {
+        const data = await api("/deadline");
+        const skipped = (data.skipped_days || [])
+            .map(day => `<li>${escapeHTML(day.date)} — ${escapeHTML(day.reason)}</li>`)
+            .join("") || "<li>None</li>";
+
+        dashboardContent.innerHTML = `
+            <div class="admin-settings-page">
+                <div class="monitoring-table-panel">
+                    <div class="monitoring-table-heading">
+                        <div>
+                            <h3>Clearance Deadline</h3>
+                            <p>Computed from Nager.Date holidays, skipping weekends and PH holidays.</p>
+                        </div>
+                    </div>
+                    <div class="profile-card-body">
+                        <div class="profile-info-item"><span>From date</span><strong>${escapeHTML(data.from_date)}</strong></div>
+                        <div class="profile-info-item"><span>Working days</span><strong>${escapeHTML(data.working_days)}</strong></div>
+                        <div class="profile-info-item"><span>Deadline</span><strong>${escapeHTML(data.deadline)}</strong></div>
+                        <div class="profile-info-item"><span>Skipped days</span><strong><ul style="margin:0;padding-left:1.1rem;">${skipped}</ul></strong></div>
+                    </div>
+                </div>
+            </div>
+        `;
+    } catch (error) {
+        dashboardContent.innerHTML = `
+            <div class="welcome-card">
+                <h2>Deadline unavailable</h2>
+                <p class="error-message">${escapeHTML(error.message)}</p>
+            </div>
+        `;
+    }
+}
+
+
+async function loadVerifySlipView() {
+    const dashboardContent = document.getElementById("dashboardContent");
+    dashboardContent.innerHTML = `
+        <div class="staff-clearance-page">
+            <div class="monitoring-table-panel staff-search-panel">
+                <div class="staff-search-heading">
+                    <div>
+                        <h3>Verify Clearance Slip</h3>
+                        <p>Paste the slip code from a student's QR code.</p>
+                    </div>
+                </div>
+                <form id="verifySlipForm" class="staff-search-form">
+                    <div class="form-group">
+                        <label for="verifySlipCode">Slip code</label>
+                        <input type="text" id="verifySlipCode" placeholder="Paste slip code" required>
+                    </div>
+                    <button type="submit" class="btn-primary staff-search-button">Verify</button>
+                </form>
+                <div id="verifySlipResult"></div>
+            </div>
+        </div>
+    `;
+
+    document.getElementById("verifySlipForm").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const code = document.getElementById("verifySlipCode").value.trim();
+        const result = document.getElementById("verifySlipResult");
+        result.innerHTML = "<p>Verifying...</p>";
+        try {
+            const data = await api("/slips/verify", {
+                method: "POST",
+                body: JSON.stringify({ code })
+            });
+            if (!data.valid) {
+                result.innerHTML = `<p class="error-message">${escapeHTML(data.reason || "Invalid or expired slip.")}</p>`;
+                return;
+            }
+            result.innerHTML = `
+                <div class="staff-clearance-result">
+                    <p><strong>Valid slip</strong> for ${escapeHTML(data.student_id || "")}</p>
+                    <p>Overall: ${escapeHTML(data.overall || data.clearance?.overall || "N/A")}</p>
+                    <pre class="welcome-card" style="white-space:pre-wrap;">${escapeHTML(JSON.stringify(data, null, 2))}</pre>
+                </div>
+            `;
+        } catch (error) {
+            result.innerHTML = `<p class="error-message">${escapeHTML(error.message)}</p>`;
+        }
+    });
+}
+
+
 function showSection(sectionId) {
 
     const section = sectionDescriptions[sectionId];
@@ -2749,10 +2995,12 @@ function showSection(sectionId) {
         sessionStorage.getItem(USER_KEY) || "{}"
     );
 
+    if (sectionId === "clearance" && user.role === "student") {
+        loadStudentClearance();
+        return;
+    }
+
     if (sectionId === "clearance" && user.role === "staff") {
-
-        console.log("Staff Clearance routing reached!");
-
         loadStaffClearance();
         return;
     }
@@ -2762,15 +3010,28 @@ function showSection(sectionId) {
         return;
     }
 
-    // Load the Admin Dashboard
+    if (sectionId === "reports" && (user.role === "staff" || user.role === "admin")) {
+        loadAdminReports();
+        return;
+    }
+
+    if (sectionId === "deadline") {
+        loadDeadlineView();
+        return;
+    }
+
+    if (sectionId === "verify") {
+        loadVerifySlipView();
+        return;
+    }
+
     if (sectionId === "dashboard") {
-
-        const user = JSON.parse(
-            sessionStorage.getItem(USER_KEY) || "{}"
-        );
-
         if (user.role === "admin") {
             loadAdminDashboard();
+            return;
+        }
+        if (user.role === "student") {
+            loadStudentDashboard();
             return;
         }
     }
@@ -2810,19 +3071,6 @@ function showSection(sectionId) {
 
         if (user.role === "admin") {
             loadAdminMonitoring();
-            return;
-        }
-    }
-
-    // Load Admin Reports
-    if (sectionId === "reports") {
-
-        const user = JSON.parse(
-            sessionStorage.getItem(USER_KEY) || "{}"
-        );
-
-        if (user.role === "admin") {
-            loadAdminReports();
             return;
         }
     }
@@ -3028,10 +3276,46 @@ function showSection(sectionId) {
                         </div>
                     </div>
 
+                    <div class="monitoring-table-panel">
+                        <div class="monitoring-table-heading">
+                            <div>
+                                <h3>Registrar Sync</h3>
+                                <p>Pull the official student masterlist from the Registrar API.</p>
+                            </div>
+                        </div>
+                        <div class="profile-card-body">
+                            <button type="button" class="btn-primary" id="syncRegistrarButton">
+                                Sync Registrar Now
+                            </button>
+                            <p id="syncRegistrarResult" style="margin-top:.75rem;"></p>
+                        </div>
+                    </div>
+
                 </div>
             `;
 
             loadAdminDeadlineSettings();
+
+            const syncButton = document.getElementById("syncRegistrarButton");
+            if (syncButton) {
+                syncButton.onclick = async () => {
+                    const result = document.getElementById("syncRegistrarResult");
+                    syncButton.disabled = true;
+                    syncButton.textContent = "Syncing...";
+                    result.textContent = "";
+                    try {
+                        const data = await api("/admin/sync-registrar", { method: "POST" });
+                        result.textContent = `Synced ${data.students_synced} students.`;
+                        showNotification("Registrar sync completed.", "success");
+                    } catch (error) {
+                        result.innerHTML = `<span class="error-message">${escapeHTML(error.message)}</span>`;
+                        showNotification(error.message, "error");
+                    } finally {
+                        syncButton.disabled = false;
+                        syncButton.textContent = "Sync Registrar Now";
+                    }
+                };
+            }
 
             return;
         }
@@ -3086,21 +3370,34 @@ async function loadAdminDeadlineSettings() {
 // 9. LOGOUT FUNCTION
 // =================================
 
-function logout() {
-
+function clearSession() {
     sessionStorage.removeItem(TOKEN_KEY);
     sessionStorage.removeItem(USER_KEY);
+}
 
+
+function showLoginScreen() {
     appPage.hidden = true;
     loginPage.hidden = false;
-
     loginForm.reset();
-
     errorMessage.textContent = "";
-
     passwordInput.type = "password";
     togglePassword.textContent = "Show";
+}
 
+
+async function logout() {
+    const token = sessionStorage.getItem(TOKEN_KEY);
+    if (token) {
+        try {
+            await api("/auth/logout", { method: "POST" });
+        } catch (_error) {
+            // Local logout still proceeds even if the revoke call fails.
+        }
+    }
+
+    clearSession();
+    showLoginScreen();
 }
 
 
