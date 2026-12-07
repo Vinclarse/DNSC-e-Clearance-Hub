@@ -288,7 +288,7 @@ body {
 }
 
 .error-message {
-    display: flex;
+    display: none;
     align-items: center;
     padding: 12px 15px;
     margin: 12px 0;
@@ -298,6 +298,10 @@ body {
     color: #c03939;
     font-size: 12px;
     line-height: 1.5;
+}
+
+.error-message:not(:empty) {
+    display: flex;
 }
 
 .login-note {
