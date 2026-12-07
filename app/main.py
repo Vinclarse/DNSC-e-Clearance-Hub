@@ -8,11 +8,13 @@ import json
 import secrets
 import sqlite3
 from datetime import timedelta
+from pathlib import Path
 from typing import Literal
 
 import bcrypt
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.clients.holidays import HolidayAPIError, calculate_deadline, fetch_ph_holidays
@@ -826,3 +828,9 @@ def sync_registrar(current_user: dict = Depends(require_roles("admin"))) -> dict
     except (KeyError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=f"Registrar returned invalid student data: {exc}") from exc
     return {"status": "synced", "students_synced": count}
+
+
+# Serve the plain HTML/CSS/JS client from the same origin as the API so its
+# relative `/api/v1` requests work locally without a separate CORS setup.
+CLIENT_DIR = Path(__file__).resolve().parent.parent / "client"
+app.mount("/", StaticFiles(directory=CLIENT_DIR, html=True), name="frontend")

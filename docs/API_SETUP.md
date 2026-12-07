@@ -79,8 +79,9 @@ In the first PowerShell window, from the project root:
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Leave this window open. The Hub creates/updates the SQLite schema at startup. Open:
+Leave this window open. The Hub creates/updates the SQLite schema at startup and serves the frontend from the same origin. Open:
 
+- Frontend: `http://127.0.0.1:8000/`
 - Swagger UI: `http://127.0.0.1:8000/docs`
 - Health check: `http://127.0.0.1:8000/api/v1/health`
 

@@ -1,6 +1,6 @@
 # DNSC e-Clearance Hub (Track A)
 
-**Status:** Data import workflows (R1, R2, R9, R10 + R14 importer gate) and the initial Hub API are implemented. The front-end client is built separately by the Front-End/QA role.
+**Status:** Data import workflows, the Hub API, and a plain HTML/CSS/JavaScript frontend are in the project. FastAPI serves the frontend and API from the same local origin.
 
 Group project for IT312. Planned stack: **Python + FastAPI + SQLite** and a **plain HTML/CSS/JS** client (no Vite/React). The data-integration importer itself uses only the Python standard library.
 
@@ -14,7 +14,7 @@ Group project for IT312. Planned stack: **Python + FastAPI + SQLite** and a **pl
 | `app/importers/` | Library XML + Accounting CSV adapters |
 | `app/security/` | Authentication, role checks, HMAC, slips, masking |
 | `app/services/` | Future clearance computation |
-| `client/` | Future plain web/PWA UI (no Vite) |
+| `client/` | Plain HTML/CSS/JS frontend served by FastAPI (no Vite) |
 | `scripts/` | Future import / seed / schedule helpers |
 | `tests/` | Future test cases (20+) |
 | `docs/` | API + data mapping specs (Week 15) |
