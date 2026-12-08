@@ -1570,7 +1570,7 @@ searchForm.addEventListener("submit", async function (event) {
                 ${escapeHTML(error.message || "Unable to find student.")}
             </p>
         `;
-
+        return;
     }
 
     const signoffButton =
@@ -1594,7 +1594,7 @@ searchForm.addEventListener("submit", async function (event) {
                     "Content-Type": "application/json"
                 },
                 body: JSON.stringify({
-                    student_id: data.student_id,
+                    student_id: studentId,
                     reason: reason
                 })
             });
@@ -1632,7 +1632,7 @@ searchForm.addEventListener("submit", async function (event) {
                     "Content-Type": "application/json"
                 },
                 body: JSON.stringify({
-                    student_id: data.student_id,
+                    student_id: studentId,
                     reason: reason
                 })
             });
