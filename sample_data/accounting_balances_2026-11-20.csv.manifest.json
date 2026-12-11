@@ -1,9 +1,9 @@
 {
   "file": "accounting_balances_2026-11-20.csv",
   "source": "accounting",
-  "sha256": "6a7fb3e9ca3bc3b1c8f374032002b83033c2d03dd75ab53d6e79e4a6391a69e5",
+  "sha256": "d464bc2aedae6f60692f41a66deca3f5ba4114a19fb80f0341ee3bc52ad44daf",
   "record_count": 42,
   "created_at": "2026-11-20T22:00:00+08:00",
   "nonce": "b6d3dbb28c810f48ae9c8a00ecbb0612",
-  "signature": "72ab5a4c6ae70a3c90deb62f1c7415971ca465b87467d6c8fa53b61bdf73c453"
+  "signature": "df0b795a329751c334cd06a3dffc28f3f497cc8157192038b638773bc1c42b54"
 }

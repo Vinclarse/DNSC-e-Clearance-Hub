@@ -1,0 +1,18 @@
+{
+  "T-02": "PASS \u2013 signed Library OK; 25 accepted (expected 25)",
+  "T-03": "PASS \u2013 4 anomalies rejected with reasons (expected 4)",
+  "T-04": "PASS \u2013 signed Accounting OK; 40 accepted (expected 40)",
+  "T-05": "PASS \u2013 2 anomalies rejected with reasons (expected 2)",
+  "T-06": "PASS \u2013 whole file rejected (file altered after signing (hash mismatch): accounting_balances_2026-11-20.csv)",
+  "T-07": "PASS \u2013 replay rejected (replay detected: nonce already used (library_export_2026-11-20.xml))",
+  "T-08": "PASS \u2013 HTTP 401; no token issued",
+  "T-09": "PASS \u2013 HTTP 401",
+  "T-10": "PASS \u2013 HTTP 403; action denied",
+  "T-11": "PASS \u2013 /students/me/clearance HTTP 200; student_id=2026-29417",
+  "T-12": "PASS \u2013 slip denied HTTP 409",
+  "T-13": "PASS \u2013 issue 201; verify valid=True",
+  "T-14": "PASS \u2013 tampered code invalid=True",
+  "T-15": "PASS \u2013 CSV/JSON/XML available; IDs masked by default ({'csv': True, 'json': True, 'xml': True})",
+  "T-16": "PASS \u2013 audit HTTP 200; events recorded; no raw password detected",
+  "T-01": "PASS \u2013 unittest discovery: 36 ran, 36 ok. See unittest-output-after-fix.txt"
+}
