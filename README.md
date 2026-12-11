@@ -4,6 +4,13 @@
 
 Group project for IT312. Planned stack: **Python + FastAPI + SQLite** and a **plain HTML/CSS/JS** client (no Vite/React). The data-integration importer itself uses only the Python standard library.
 
+Group Members:
+Embodo, Erick Cyle
+Gaan, Ivan Clark
+Pamlian, Raihany
+Piamonte, Norinne Gabrielle
+Ramos, Angel Claire
+
 ## Folder map
 
 | Path | Purpose |
